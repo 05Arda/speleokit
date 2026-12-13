@@ -86,10 +86,12 @@ Table flagTable(const Result &r, long only)
 }
 Table lrudTable(const Result &r, long only)
 {
-    Table t{"lrud", {"station", "#left", "#right", "#up", "#down", "survey", "#line"}, {}};
+    Table t{"lrud", {"station", "#left", "#right", "#up", "#down", "#azimuth", "kind", "survey", "#line"}, {}};
     auto dim = [](float d) { return (d == -9999.0f || d == 9999.0f) ? std::string() : num(d, 2); };
     annotationRows(r.lruds, only, t, [&](const Lrud &l) {
-        return std::vector<std::string>{name(r, l.station), dim(l.dim[0]), dim(l.dim[1]), dim(l.dim[2]), dim(l.dim[3]),
+        const bool w = l.splay;   // the wall shot's own measurements are its end point
+        return std::vector<std::string>{name(r, l.station), dim(l.dim[0]), w ? "" : dim(l.dim[1]), w ? "" : dim(l.dim[2]), w ? "" : dim(l.dim[3]),
+                                        dim(l.azimuth), w ? "wall shot, " + num(l.dim[1], 2) + " m out, " + num(fabs(l.dim[2] - l.dim[3]), 2) + (l.dim[2] < l.dim[3] ? " m down" : " m up") : "lrud",
                                         l.survey, str(l.line)};
     });
     return t;
@@ -320,6 +322,7 @@ int main(int argc, char **argv)
     int code = spec->run(c);
     if (c.printed) return code;
     c.out.code = code;
+    if (looksTurkish && !c.has("encoding")) c.out.diags.push_back({"info", "", "The project seems to have Turkish text: add --encoding cp1254 to see it right", 0, 0});
     if (limit >= 0)
         for (Table &t : c.out.tables)
             if (t.rows.size() > (size_t)limit) t.rows.resize(limit);

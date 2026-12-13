@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include "app.h"
 
+extern bool looksTurkish;                     // it probably should be
 extern bool turkish;                          // ANSI text is cp1254 instead of cp1252
 
 std::string text(const std::string &s);       // file text (ANSI or UTF-8) to UTF-8
@@ -58,5 +59,8 @@ int cmdExport(Command &c);     // export.cpp: export, report, segments
 int cmdImport(Command &c);
 int cmdProject(Command &c);    // project.cpp editing commands
 int cmdEdit(Command &c);       // edit.cpp: survey files
+int cmdEnter(Command &c);      // edit.cpp: a notebook table
 int cmdGeo(Command &c);        // geo.cpp
+int cmdMap(Command &c);        // map.cpp
+int cmdModel(Command &c);      // model.cpp
 #endif

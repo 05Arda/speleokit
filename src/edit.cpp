@@ -604,3 +604,338 @@ int cmdProject(Command &c)
     std::reverse(edits.begin(), edits.end());   // a new survey file first, then the project that names it
     return apply(c, edits);
 }
+
+// ---- a table copied from a survey notebook ----
+
+struct Reading { bool given = false, infinite = false, doubtful = false, bad = false; double v = 0; std::string text; };
+struct Row { long line; std::string from, to, note; Reading r[7]; bool wall, doubtfulName = false; };   // r: distance clino compass left right up down
+
+static std::string trim(const std::string &s)
+{
+    size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? "" : s.substr(a, b - a + 1);
+}
+static void swapAll(std::string &s, const std::string &a, const std::string &b) { for (size_t i = 0; (i = s.find(a, i)) != std::string::npos; i += b.size()) s.replace(i, a.size(), b); }
+
+static std::vector<std::string> cells(const std::string &line, char sep)
+{
+    std::vector<std::string> v(1);
+    bool quote = false;
+    for (size_t i = 0; i < line.size(); i++) {
+        if (line[i] == '"') { if (quote && i + 1 < line.size() && line[i + 1] == '"') v.back() += line[++i]; else quote = !quote; }
+        else if (line[i] == sep && !quote) v.push_back("");
+        else v.back() += line[i];
+    }
+    for (auto &s : v) s = trim(s);
+    return v;
+}
+
+static Reading reading(std::string s, bool commaDecimal)
+{
+    Reading r;
+    r.text = s;
+    swapAll(s, "\xE2\x88\x92", "-");   // minus sign
+    swapAll(s, "\xE2\x80\x93", "-");
+    swapAll(s, "\xC2\xB0", "");        // degree sign
+    while (!s.empty() && s.back() == '?') { r.doubtful = true; s.pop_back(); }
+    s = lower(trim(s));
+    if (s.empty() || s == "-" || s == "--" || s == "x") return r;
+    if (s == "inf" || s == "\xE2\x88\x9E" || s == "sonsuz") { r.infinite = true; return r; }
+    if (commaDecimal) swapAll(s, ",", ".");
+    char *e;
+    r.v = strtod(s.c_str(), &e);
+    r.given = true;
+    r.bad = *e || !isfinite(r.v) || s.find_first_of("xn") != std::string::npos;
+    return r;
+}
+
+// Columns: 0 from, 1 to, 2-8 readings, 9 note, -1 other.
+static int column(std::string h, std::string &unit)
+{
+    h = lower(h);
+    for (auto &p : std::vector<std::pair<const char *, const char *>>{{"\xC4\xB0", "i"}, {"\xC4\xB1", "i"}, {"i\xCC\x87", "i"}, {"\xC4\x9F", "g"}, {"\xC5\x9F", "s"}}) swapAll(h, p.first, p.second);
+    size_t cut = h.find_first_of("_ ([.");
+    std::string tail = cut == std::string::npos ? "" : h.substr(cut), w = h.substr(0, cut);
+    static const char *const names[10][8] = {{"from", "f", "istasyondan", "nereden"}, {"to", "t", "istasyona", "nereye"}, {"dist", "distance", "tape", "uzak", "uzaklik", "mesafe", "metre", "length"},
+        {"clino", "klino", "kli", "inc", "inclination", "egim", "v"}, {"compass", "pusula", "pus", "azimuth", "az", "azimut"}, {"l", "left", "sol"}, {"r", "right", "sag"},
+        {"u", "up", "yukari", "tavan"}, {"d", "down", "asagi", "taban"}, {"note", "notes", "not", "notlar", "comment"}};
+    for (int i = 0; i < 10; i++) for (const char *n : names[i]) if (n && w == n) {
+        if (i == 2 || (i >= 5 && i <= 8)) {
+            if (tail.find("cm") != std::string::npos) unit = "cm";
+            else if (tail.find('m') != std::string::npos) unit = "m";
+        }
+        return i;
+    }
+    return -1;
+}
+
+int cmdEnter(Command &c)
+{
+    int code = c.loadProjectArg();
+    if (code) return code;
+    const std::string survey = c.arg(1), file = c.arg(2);
+    const bool atTo = c.get("lrud-at", "to") == "to";
+    if (c.get("lrud-at", "to") != "to" && c.get("lrud-at") != "from") return c.fail("--lrud-at is to or from: the station whose passage each line describes", USAGE_ERROR);
+    const std::string axis = c.get("lrud-axis", "bisector");
+    const bool bisector = axis == "bisector";
+    if (!bisector && axis != "shot") return c.fail("--lrud-axis is bisector, or shot: left and right square to the shot", USAGE_ERROR);
+    int y, mo, d, used = 0;
+    const std::string date = c.get("date");
+    if (c.has("date") && (sscanf(date.c_str(), "%4d-%2d-%2d%n", &y, &mo, &d, &used) != 3 || used != 10 || date.size() != 10 || mo < 1 || mo > 12 || d < 1 || d > 31))
+        return c.fail("--date is YYYY-MM-DD", USAGE_ERROR);
+
+    std::string data;
+    if (file == "-") { char buf[4096]; size_t n; while ((n = fread(buf, 1, sizeof(buf), stdin)) > 0) data.append(buf, n); }
+    else if (!readFile(file, data)) return c.fail("cannot read " + file, FAILURE);
+    if (!data.compare(0, 3, "\xEF\xBB\xBF")) data.erase(0, 3);
+    data = text(data);
+
+    auto error = [&](long line, const std::string &m) { c.out.diags.push_back({"error", file, m, line, 0}); };
+    auto warn = [&](long line, const std::string &m) { c.out.diags.push_back({"warning", file, m, line, 0}); };
+
+    std::vector<Row> rows;
+    std::vector<int> cols;
+    std::string unit = c.get("units"), headUnit;
+    if (c.has("units") && unit != "cm" && unit != "m") return c.fail("--units is m or cm: the unit of the distances and LRUDs in the table", USAGE_ERROR);
+    char sep = ',';
+    long line = 0;
+    static const char *const names[] = {"distance", "clino", "compass", "left", "right", "up", "down"};
+    for (auto &raw : splitLines(data)) {
+        line++;
+        std::string l = bare(raw);
+        if (trim(l).empty() || trim(l)[0] == '#' || trim(l)[0] == ';') continue;
+        if (cols.empty()) {
+            sep = l.find('\t') != std::string::npos ? '\t' : l.find(';') != std::string::npos ? ';' : ',';
+            for (auto &h : cells(l, sep)) {
+                int k = column(h, headUnit);
+                if (k >= 0 && std::find(cols.begin(), cols.end(), k) != cols.end()) return c.fail("two columns mean the same as \"" + h + "\"", USAGE_ERROR);
+                cols.push_back(k);
+                if (k < 0) c.out.diags.push_back({"info", file, "Column \"" + h + "\" is not used", line, 0});
+            }
+            for (int k = 0; k < 5; k++) if (std::find(cols.begin(), cols.end(), k) == cols.end())
+                return c.fail("the first line must name the columns: From,To,Distance,Clino,Compass,L,R,U,D,Note (Turkish names work too)", USAGE_ERROR);
+            continue;
+        }
+        auto v = cells(l, sep);
+        if (v.size() > cols.size()) { error(line, "The line has " + str((long)v.size()) + " cells but the header names " + str((long)cols.size()) + "; quote cells that contain the separator"); continue; }
+        Row r;
+        r.line = line;
+        for (size_t i = 0; i < v.size(); i++) {
+            int k = cols[i];
+            if (k == 0) r.from = v[i];
+            else if (k == 1) r.to = v[i];
+            else if (k == 9) r.note = v[i];
+            else if (k > 1) {
+                r.r[k - 2] = reading(v[i], sep != ',');
+                if (r.r[k - 2].bad) error(line, std::string("Not a number: ") + names[k - 2] + " \"" + v[i] + "\"");
+                if (r.r[k - 2].doubtful) warn(line, std::string("Doubtful reading: ") + names[k - 2] + " " + v[i]);
+            }
+        }
+        for (std::string *s : {&r.from, &r.to}) if (!s->empty() && s->back() == '?') { s->pop_back(); warn(line, "Doubtful station name: " + *s); }
+        if (r.from == "-" || r.from == "--") r.from.clear();
+        std::string t = lower(r.to);
+        r.wall = !r.from.empty() && (t == "ws" || t == "wall" || t == "duvar" || ((t == "-" || t.empty()) && r.r[0].given));
+        if (r.wall || t == "-" || t == "--") r.to.clear();
+        rows.push_back(r);
+    }
+    if (rows.empty()) return c.fail("the table has no lines of data", USAGE_ERROR);
+
+    // Units: a notebook in centimetres must not become a cave a hundred times too large.
+    double longest = 0, widest = 0;
+    bool whole = true;
+    for (auto &r : rows) for (int i : {0, 3, 4, 5, 6}) if (r.r[i].given) {
+        (i ? widest : longest) = std::max(i ? widest : longest, r.r[i].v);
+        whole &= r.r[i].v == floor(r.r[i].v);
+    }
+    if (unit.empty()) unit = headUnit;
+    if (unit.empty()) {
+        if (whole && (longest > 50 || widest > 30)) return c.fail("distances up to " + num(longest, 0) + " without decimals look like centimetres; say --units cm or --units m", USAGE_ERROR);
+        unit = "m";
+        c.out.diags.push_back({"info", file, "The unit of length is taken to be metres (see --units)", 0, 0});
+    }
+    const double scale = unit == "cm" ? 0.01 : 1;
+    for (auto &r : rows) for (int i : {0, 3, 4, 5, 6}) r.r[i].v *= scale;
+
+    std::map<std::string, int> seen;
+    const Row *before = nullptr;
+    for (auto &r : rows) {
+        for (const std::string *whole : {&r.from, &r.to}) if (!whole->empty()) {
+            size_t colon = whole->rfind(':');   // PREFIX:NAME is a station of another survey
+            const std::string *s = whole, part = colon == std::string::npos ? *whole : whole->substr(colon + 1);
+            bool ok = part.size() <= 8 && !part.empty();
+            for (char ch : part) ok &= nameChar(ch) && (unsigned char)ch < 128 && ch != '#';
+            if (!ok) error(r.line, "Station name " + *s + ": Walls names have up to 8 characters without spaces, accents or any of ,;()<>*=:/#");
+        }
+        const bool shot = r.wall || (!r.from.empty() && !r.to.empty());
+        if (!shot) {
+            if (r.from.empty() && r.to.empty()) error(r.line, "The line names no station");
+            else if (r.r[0].given || r.r[1].given || r.r[2].given) error(r.line, "The line has measurements but only one station");
+            continue;
+        }
+        if (!r.wall && r.from == r.to) error(r.line, "The shot starts and ends at " + r.from);
+        const bool vertical = r.r[1].given && fabs(fabs(r.r[1].v) - 90) < 0.01;
+        for (int i = 0; i < 3; i++) if (!r.r[i].given && !(i == 2 && vertical)) error(r.line, std::string("Missing ") + names[i] + " of the shot from " + r.from);
+        if (r.r[0].given && r.r[0].v <= 0) error(r.line, "The distance must be positive");
+        if (r.r[1].given && fabs(r.r[1].v) > 90) error(r.line, "The clino reading " + r.r[1].text + " is beyond 90 degrees");
+        if (r.r[2].given && (r.r[2].v < 0 || r.r[2].v > 360)) error(r.line, "The compass reading " + r.r[2].text + " is not within 0 to 360");
+        if (r.r[0].v > 50) warn(r.line, "The shot is " + num(r.r[0].v, 2) + " m long; check it against the notebook");
+        for (int i = 3; i < 7; i++) {
+            if (r.r[i].given && r.r[i].v < 0) error(r.line, std::string("Negative ") + names[i]);
+            if (r.r[i].v > 30) warn(r.line, std::string("The passage measures ") + num(r.r[i].v, 2) + " m " + names[i] + "; check it against the notebook");
+        }
+        if (before && r.r[0].given && before->r[0].v == r.r[0].v && before->r[1].v == r.r[1].v && before->r[2].v == r.r[2].v)
+            warn(r.line, "The same distance, clino and compass as in the line before: copied by mistake?");
+        before = &r;
+        if (r.wall) continue;
+        for (auto &o : rows) {
+            if (&o == &r) break;
+            if (o.wall || o.from.empty() || o.to.empty()) continue;
+            if (o.from == r.from && o.to == r.to) warn(r.line, "The shot " + r.from + " to " + r.to + " is also on line " + str(o.line));
+            if (o.from != r.to || o.to != r.from) continue;
+            double turn = fabs(remainder(o.r[2].v + 180 - r.r[2].v, 360));
+            if (fabs(o.r[0].v - r.r[0].v) > 0.05 + 0.02 * r.r[0].v || fabs(o.r[1].v + r.r[1].v) > 3 || (turn > 3 && fabs(r.r[1].v) < 80))
+                warn(r.line, "The readings back from " + r.from + " to " + r.to + " do not agree with line " + str(o.line) + (fabs(turn - 180) < 10 ? ": one compass reading is turned by 180 degrees" : ""));
+        }
+        seen[r.from]; seen[r.to];
+    }
+    // Islands: usually a station name read wrongly.
+    if (!seen.empty()) {
+        std::map<std::string, std::string> group;
+        for (auto &kv : seen) group[kv.first] = kv.first;
+        for (size_t pass = 0; pass < seen.size(); pass++) {
+            bool changed = false;
+            for (auto &r : rows) if (!r.wall && group.count(r.from) && group.count(r.to) && group[r.from] != group[r.to]) { std::string m = std::min(group[r.from], group[r.to]); group[r.from] = group[r.to] = m; changed = true; }
+            if (!changed) break;
+        }
+        std::map<std::string, std::string> list;
+        for (auto &kv : group) list[kv.second] += " " + kv.first;
+        if (list.size() > 1) {
+            std::string m = "The shots do not hang together. Separate groups of stations:";
+            for (auto &kv : list) m += "\n " + kv.second;
+            warn(0, m + "\nThat is right only if other surveys or #FIX points connect them");
+        }
+        for (auto &r : rows) if (r.wall && !seen.count(r.from)) error(r.line, "The wall shot starts at " + r.from + ", which no other shot reaches");
+    }
+    for (auto &x : c.out.diags) if (x.severity == "error") return SURVEY_ERRORS;
+
+    // The survey file. LRUDs face along the bisector of the shots before and after, unless the parser would not find it.
+    std::vector<std::string> out;
+    const std::string title = c.get("title", survey);
+    out.push_back(";" + title);
+    if (c.has("team")) out.push_back(";Team: " + c.get("team"));
+    out.push_back(std::string("#UNITS Meters Order=DVA LRUD=") + (atTo ? "T" : "F") + (bisector ? "B" : "") + ":LRUD" + (c.has("decl") ? " Decl=" + num(c.number("decl", 0), 2) : ""));
+    if (c.has("prefix")) out.push_back("#PREFIX " + c.get("prefix"));
+    if (c.has("date")) out.push_back("#DATE " + date);
+    out.push_back(";FROM\tTO\tDIST\tINCL\tAZ\t<L,R,U,D>");
+    long shots = 0, walls = 0;
+    // 13A1 belongs to branch 13A and 13 to the main passage. A name without a number at its end is a branch of its own.
+    auto branchOf = [](std::string s) { while (!s.empty() && isdigit((unsigned char)s.back())) s.pop_back(); return s; };
+    auto usable = [](const Row &o) { return !o.wall && !o.from.empty() && !o.to.empty() && o.r[2].given && fabs(o.r[1].v) < 89.9; };
+    for (size_t i = 0; i < rows.size(); i++) {
+        const Row &r = rows[i];
+        const bool single = !r.wall && (r.from.empty() || r.to.empty());
+        const std::string who = single ? r.from + r.to : atTo && !r.wall ? r.to : r.from;
+        std::string lrud;
+        bool any = false;
+        for (int k = 3; k < 7; k++) { any |= r.r[k].given; lrud += (k > 3 ? "," : "") + (r.r[k].given ? num(r.r[k].v, 2) : std::string("--")); }
+        if (any && r.wall) { warn(r.line, "Passage dimensions on a wall shot line are ignored"); any = false; }
+        if (any) {
+            const bool vertical = !single && fabs(fabs(r.r[1].v) - 90) < 0.01;
+            bool found;
+            if (atTo) found = i + 1 < rows.size() && !rows[i + 1].wall && rows[i + 1].from == who && !rows[i + 1].to.empty() && rows[i + 1].r[2].given && !vertical;
+            else {
+                size_t p = i;
+                while (p && rows[p - 1].wall) p--;
+                found = !single && !vertical;
+                if (single) found = p && rows[p - 1].to == who && !rows[p - 1].from.empty() && rows[p - 1].r[2].given && p == i;
+            }
+            // At a junction Walls takes the bisector with whatever line comes next (or before). Use the shot that stays in the passage.
+            const Row *other = nullptr, *adjacent = nullptr;
+            if (bisector && !single && !vertical) {
+                for (auto &o : rows) if (&o != &r && usable(o) && (atTo ? o.from : o.to) == who && (!other || (branchOf(atTo ? o.to : o.from) == branchOf(who) && branchOf(atTo ? other->to : other->from) != branchOf(who)))) other = &o;
+                if (atTo && found) adjacent = &rows[i + 1];
+                if (!atTo) { size_t p = i; while (p && rows[p - 1].wall) p--; if (p && rows[p - 1].to == who) adjacent = &rows[p - 1]; }
+            }
+            if (!bisector) found = !single && !vertical;
+            if (other && other != adjacent) {
+                const double a = r.r[2].v * M_PI / 180, b = other->r[2].v * M_PI / 180, e = sin(a) + sin(b), n = cos(a) + cos(b);
+                double az = hypot(e, n) > 0.01 ? atan2(e, n) * 180 / M_PI : r.r[2].v;
+                if (az < 0) az += 360;
+                lrud += "," + num(az, 1);
+            }
+            else if (!found) {   // the direction of this shot, or of one that touches the station
+                const Row *s = !single && !vertical ? &r : nullptr;
+                for (auto &o : rows) if (!s && !o.wall && !o.from.empty() && !o.to.empty() && o.r[2].given && fabs(o.r[1].v) < 89.9 && (o.to == who || o.from == who)) s = &o;
+                if (s) lrud += "," + num(s->r[2].v, 1);
+                else if (r.r[3].given || r.r[4].given) { lrud += ",0"; warn(r.line, "No shot gives a direction for left and right at " + who + "; north is used"); }
+            }
+        }
+        std::string s;
+        if (single) { if (any) s = who + "\t<" + lrud + ">"; }
+        else {
+            s = r.from + "\t" + (r.wall ? "-" : r.to) + "\t" + num(r.r[0].v, 2) + "\t" + num(r.r[1].v, 1) + "\t" + (r.r[2].given ? num(r.r[2].v, 1) : "--") + (any ? "\t<" + lrud + ">" : "");
+            r.wall ? walls++ : shots++;
+        }
+        std::string remark = r.wall ? r.note.empty() || lower(r.note) == "ws" ? "wall shot" : r.note : "";
+        for (int k = 0; k < 7; k++) {
+            if (r.r[k].infinite) remark += std::string(remark.empty() ? "" : "; ") + names[k] + ": open";
+            if (r.r[k].doubtful) remark += std::string(remark.empty() ? "" : "; ") + "doubtful " + names[k];
+        }
+        if (!s.empty() || !remark.empty()) out.push_back(s + (remark.empty() ? "" : "\t;" + remark));
+        if (!r.note.empty() && !r.wall) out.push_back("#NOTE " + (r.to.empty() ? r.from : r.to) + " " + r.note);
+    }
+    std::string body;
+    for (auto &l : out) {
+        std::string coded;
+        if (!encode(l, false, coded)) return c.fail("\"" + l + "\" has characters that the code page cannot hold; for Turkish text use --encoding cp1254, here and in every later command on this project", USAGE_ERROR);
+        body += coded + "\r\n";
+    }
+
+    // Into the project: a new item, or the file of an item that has no data yet.
+    std::vector<Edit> edits;
+    bool ok;
+    std::vector<Node *> v;
+    matching(*c.prj.root, ansi(survey, ok), false, v);
+    std::string path;
+    if (v.empty()) {
+        Node *book;
+        size_t at;
+        if ((code = destination(c, book, at, nullptr))) return code;
+        std::unique_ptr<Node> n(new Node);
+        n->leaf = true;
+        n->parent = book;
+        n->flags = F_SEGMENT;
+        if ((code = setProperty(c, *n, "name", survey)) || (code = setProperty(c, *n, "title", title))) return code;
+        path = c.prj.surveyPath(*n);
+        if (path.empty()) path = c.prj.wantedPath(*n);
+        size_t slash = path.rfind('/');
+        if (slash != std::string::npos && !exists(path.substr(0, slash + 1))) return c.fail("no such directory: " + path.substr(0, slash + 1), USAGE_ERROR);
+        Edit p;
+        p.path = c.prj.file;
+        if (!readFile(p.path, p.before)) return c.fail("cannot read " + p.path, FAILURE);
+        book->kids.insert(book->kids.begin() + at, std::move(n));
+        p.after = projectText(c.prj);
+        edits.push_back(p);
+    }
+    else {
+        if (v.size() > 1 || !v[0]->leaf || v[0]->isOther()) return c.fail(survey + " is not one survey", USAGE_ERROR);
+        path = c.prj.surveyPath(*v[0]);
+        if (path.empty()) path = c.prj.wantedPath(*v[0]);
+    }
+    Edit e;
+    e.path = path;
+    if (exists(path)) {
+        if (!readFile(path, e.before)) return c.fail("cannot read " + path, FAILURE);
+        if (!c.has("force")) for (auto &l : splitLines(e.before)) {
+            std::string t = trim(l);
+            if (!t.empty() && t[0] != ';') return c.fail(path + " already has data; use another survey name, or --force to replace it (a .bak copy is kept)", FAILURE);
+        }
+    }
+    e.after = body;
+    edits.insert(edits.begin(), e);
+    c.branch = c.prj.root.get();
+    c.out.summary.push_back({"shots", str(shots)});
+    c.out.summary.push_back({"wall_shots", str(walls)});
+    c.out.summary.push_back({"units", quoted(unit)});
+    return apply(c, edits);
+}

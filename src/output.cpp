@@ -4,7 +4,7 @@
 #include <trx_str.h>
 #include "output.h"
 
-bool turkish = false;
+bool turkish = false, looksTurkish = false;
 
 static void utf8(std::string &out, unsigned cp)
 {
@@ -34,6 +34,7 @@ std::string text(const std::string &s)
         if (c >= 0x80 && c < 0xA0) cp = high[c - 0x80];
         else if (turkish)
             cp = c == 0xD0 ? 0x11E : c == 0xDD ? 0x130 : c == 0xDE ? 0x15E : c == 0xF0 ? 0x11F : c == 0xFD ? 0x131 : c == 0xFE ? 0x15F : c;
+        else if (c == 0xD0 || c == 0xDD || c == 0xDE || c == 0xF0 || c == 0xFD || c == 0xFE) looksTurkish = true;   // Icelandic otherwise
         utf8(out, cp);
     }
     return out;
@@ -198,8 +199,10 @@ std::string ansi(const std::string &utf, bool &ok)
     static std::map<std::string, char> back;
     static int built = -1;
     if (built != (int)turkish) {
+        const bool before = looksTurkish;   // this decodes every code
         back.clear();
         for (int c = 0x80; c < 0x100; c++) back[text(std::string(1, (char)c))] = (char)c;
+        looksTurkish = before;
         built = turkish;
     }
     std::string out;

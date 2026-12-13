@@ -48,4 +48,33 @@ ok declination 0 'declination: 6.0' $W declination 41.8413 27.5561 2026-12-13
 ok utm 0 'east: 546169.216' $W utm 41.8413 27.5561
 ok json-error 4 '"ok":false' $W station cave.wpj nope --json
 ok option 2 'does not apply' $W stations cave.wpj --page 3
+# From the notebook to the sheet and the model
+printf 'From,To,Uzak,Klino,Pusula,L,R,U,D,Not\n-,0,,,,40,90,10,120,end room\n0,1,520,+20,310,110,180,260,30,\n1,1a,300,-10,230,20,60,450,610,narrow\n1a,ws,500,-60,280,,,,,ws\n1,2,700,+50,330,90,250,inf,400,anchor\n2,3,350,40,300?,60,10,150,200,\n' > page.csv
+ok new-notebook 0 'n.wpj' $W new n.wpj Notebook
+ok enter-units 2 '--units cm' $W enter n.wpj PAGE1 page.csv
+ok enter-doubtful 0 'Doubtful reading: compass' $W enter n.wpj PAGE1 page.csv --units cm
+ok enter-junction 0 '<1.10,1.80,2.60,0.30,320.0>' $W enter n.wpj PAGE1 page.csv --units cm --date 2026-01-31 --write
+ok enter-again 3 'already has data' $W enter n.wpj PAGE1 page.csv --units cm
+ok enter-lrud 0 '4.50  6.10' $W lrud n.wpj
+printf '#UNITS Meters Order=DVA LRUD=TB:LRUD\n1	2	5	0	0	<1,1,1,1>\n2	-	3	0	90\n2	3	5	0	0\n' > lost.srv
+ok lost-lrud-project 0 'written: true' $W add n.wpj survey LOST --write --no-check
+ok lost-lrud 0 'line 2 (lost)' $W check n.wpj
+ok kept-lrud 0 '2,1.00,1.00,1.00,1.00,0.00,lrud,LOST,2' $W lrud n.wpj --branch LOST --csv
+printf '#UNITS Meters Order=DVA LRUD=TB Decl=10\n0	1	5	0	0	<1,1,1,1>\n1	1a	5	0	270	<0,0,3,1>\n1	2	5	0	90	<1,1,1,1,90>\n' > lost.srv
+ok lrud-junction 0 '1,1.00,1.00,1.00,1.00,55.00' $W lrud n.wpj --branch LOST --csv
+ok lrud-branch-end 0 '1a,0.00,0.00,3.00,1.00,280.00' $W lrud n.wpj --branch LOST --csv
+ok lrud-explicit 0 '2,1.00,1.00,1.00,1.00,100.00' $W lrud n.wpj --branch LOST --csv
+ok drop 0 'written: true' $W remove n.wpj LOST --write
+printf 'view plan\nstation 0 100,300\nstation 3 20,100\nwall 90,300 30,200 10,100\nstep 2:-1,0 2:1,0\nsymbol stalactite 1:0,0.5\nsymbol mine 2:0,0\ntext 60,50 Entrance\n' > sketch.txt
+ok map-symbol 4 'no symbol mine' $W map n.wpj n.svg --sketch sketch.txt
+mkdir sym; echo '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle id="c" cx="5" cy="5" r="4"/></svg>' > sym/mine.svg
+ok map 0 'plan_sketch_misfit_m' $W map n.wpj n.svg --sketch sketch.txt --symbols sym
+ok map-own-symbol 0 'id="mine-c"' cat n.svg
+ok map-unrolled 0 'Unrolled section from 0' $W map n.wpj u.svg --views section --section unrolled --start 0 --scale 1:250 --page A4
+ok map-too-large 2 'largest scale that fits' $W map n.wpj x.svg --scale 1:10 --page A4
+ok model 0 'closed_surface: true' $W model n.wpj n.glb
+ok model-stl 0 'printed_size_mm' $W model n.wpj n.stl --scale 1:200
+printf 'room 1 0,0 3,3 2\n' > bad.txt; printf 'room 1 0,0 3 3 2\ncolumn 1 1,0 0.4\n' > good.txt
+ok model-bad-feature 2 'line 1' $W model n.wpj f.obj --features bad.txt
+ok model-feature 0 'features: 2' $W model n.wpj f.obj --features good.txt
 [ $fails -eq 0 ] && echo "all tests passed" || { echo "$fails failed"; exit 1; }

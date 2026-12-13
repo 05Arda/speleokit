@@ -2,7 +2,8 @@
 
 A command line version of the [Walls](https://github.com/wallscavesurvey/walls) cave survey software. `wallsc` compiles
 the original Walls sources on Linux and runs them without a graphical interface, so that scripts and LLM agents can
-check, adjust, report, export and edit cave survey projects.
+check, adjust, report, export and edit cave survey projects. On top of that it has what Walls lacks for drawing a map: entry of
+notebook tables with checks, a map sheet to scale with plan and (unrolled) section, and a 3D model of the passage.
 
 The guide for LLM agents is [AGENTS.md](AGENTS.md).
 
@@ -29,6 +30,9 @@ Walls sources in the parent directory.
     build/wallsc stations "Project.wpj" --json
     build/wallsc export   "Project.wpj" svg map.svg
     build/wallsc export   "Project.wpj" shp out/cave
+    build/wallsc enter    "Project.wpj" PAGE1 page1.csv --units cm --write
+    build/wallsc map      "Project.wpj" sheet.svg --scale 1:200 --sketch sketch.txt
+    build/wallsc model    "Project.wpj" cave.glb
     build/wallsc import   old.mak new/project.wpj
     build/wallsc replace-lines "Project.wpj" SURVEY 12 "A1	A2	10.5	45	-5" --expect A1 --write
 
@@ -54,6 +58,7 @@ projects with Turkish text (the default is cp1252).
 | Project tree | `src/project.cpp`: **port** of the logic in `Prjdoc.cpp` |
 | Segment tree, replacements for window classes | `src/review.cpp`, `compat/review/review_shim.h`: **new** |
 | Project and survey editing, geographic commands | `src/edit.cpp`, `src/geo.cpp`: **new** (calculations by `wallmag.cpp`) |
+| Notebook tables, map sheet, 3D model | `enter` in `src/edit.cpp`, `src/map.cpp`, `src/model.cpp`, `src/shape.cpp`: **new**; they use the stations and LRUDs that the engine computed |
 | Replacements for Windows functions | `compat/`, `src/platform.c`, `src/win32_shim.cpp`: **new** |
 
 The original files are never modified. The build adapts copies of some of them in `build/`; every adaptation is visible
@@ -61,6 +66,16 @@ in the `Makefile`:
 
 - `PASCAL` becomes `__stdcall`, and a few type conversions that only MSVC accepts get a cast.
 - `wall-wrl.cpp` uses a standard `va_list`.
+- `wall-srv.cpp` is corrected where it loses or misdirects passage dimensions (`src/wall-srv.sed` lists every change). Stations, lengths and loop
+  adjustment are not affected. **LRUDs can therefore differ from Walls:**
+  - A bisector LRUD (`LRUD=TB`, `FB`) survives a wall shot, an LRUD-only line, `#UNITS LRUD=` or a vertical shot after it.
+  - Its direction comes from the shot that carries the passage on, not from the next line of the file: at a junction from the main passage, at the
+    end of a branch from the branch itself.
+  - Up and down are kept where left and right are both zero.
+  - A facing azimuth given as fifth value gets declination and grid convergence like any compass reading.
+  - A wall shot measured from the wall to the station gets its height the right way up.
+
+  `check` lists the lines where the Walls program gives another bisector.
 - `expshp.cpp` shortens station prefixes to 8 characters. This fixes a bug: Walls copies longer ones into a field of
   10 bytes and overruns it.
 
@@ -81,6 +96,9 @@ Compared with files that Walls exported from the survey KRMNDR:
 
 **Not compared with Walls output:** shapefiles, SEF, SVG merging, text reports, segment statistics, and SEF and Compass
 import. These run, and a SEF round trip of Kaua keeps all 1493 vectors and 990 stations (length differs by 6 mm).
+
+The map sheet and the 3D model have no counterpart in Walls. Their walls pass through the measured LRUD points; between stations they are
+interpolated. The `.glb` was opened in Blender 5.3; the sheet has not been opened in Affinity yet.
 
 ## Limits
 

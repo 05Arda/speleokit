@@ -16,6 +16,8 @@
 
 MAGDATA app_MagData;
 
+extern int walls_lrud_bisect;   // set by the corrected parser for the LRUD it passes on (wall-srv.sed)
+
 namespace {
 
 enum {   // from prjhier.h, Mainfrm.h, ntfile.h, seghier.h
@@ -60,6 +62,12 @@ struct Compiler {
     std::map<std::string, unsigned long> shotPairs;   // duplicate shot detection
     std::string segBase;
     WORD lastFlag = 0;
+    // Of the survey being parsed: LRUDs whose direction is the bisector of two shots, and what is needed to find it.
+    struct Bisector { size_t lrud; int end; };   // end: 1 at the To station, 2 at the From station
+    struct Passage { long id[2]; std::string name[2]; double azimuth; bool vertical; unsigned long line; };
+    std::vector<Bisector> bisectors;
+    std::vector<Passage> passages;
+    std::vector<SRV_LRUD> waiting;
     bool haveFlag = false;
 
     Compiler(const Project &p, const CompileOptions &o, Result &r) : prj(p), opt(o), res(r) {}
@@ -322,9 +330,11 @@ struct Compiler {
             long id;
             if ((e = addName(&id, p->pfx, p->nam, 0))) return e;
             Lrud l = {id, {p->dim[0], p->dim[1], p->dim[2], p->dim[3]}, p->az, p->flags, p->lineno,
-                      node ? node->baseName() : ""};
+                      node ? node->baseName() : "", p->dim[0] == LRUD_BLANK_NEG};
+            if (walls_lrud_bisect) bisectors.push_back({res.lruds.size(), walls_lrud_bisect});
+            walls_lrud_bisect = 0;
             res.lruds.push_back(l);
-            if (opt.index) nta::lrud(id, p->dim);
+            waiting.push_back(*p);
             return 0;
         }
         case FCN_ERROR: {   // "file:line<TAB>message\n"
@@ -358,6 +368,56 @@ struct Compiler {
             }
         }
         return e;
+    }
+
+    // The shot that carries the passage on at the other side of a station. Names tell branches apart: 1a and 13A2 leave the
+    // main passage 0, 1, 2 ... at 1 and 13. Walls takes the next line of the file, whatever it measures.
+    void faceLruds(size_t first)
+    {
+        auto branch = [](std::string s) { while (!s.empty() && isdigit((unsigned char)s.back())) s.pop_back(); return s; };
+        auto turn = [](double a, double b) { return fabs(remainder(a - b, 360)); };
+        std::string list;
+        int differing = 0;
+        for (const Bisector &b : bisectors) {
+            Lrud &l = res.lruds[b.lrud];
+            const int at = b.end == 1 ? 1 : 0;   // which end of its own shot the LRUD belongs to
+            size_t own = passages.size();
+            for (size_t i = 0; i < passages.size(); i++) if (passages[i].line == l.line && passages[i].id[at] == l.station) own = i;
+            if (own == passages.size()) continue;
+            const Passage &o = passages[own];
+            const Passage *best = nullptr;
+            double bestAz = 0;
+            int score = -1;
+            for (size_t k = 1; k < passages.size(); k++) {   // beginning with the next one (or the one before)
+                const Passage &p = passages[at ? (own + k) % passages.size() : (own + passages.size() - k) % passages.size()];
+                const int here = p.id[1 - at] == l.station ? 1 - at : p.id[at] == l.station ? at : -1;
+                if (here < 0 || p.vertical || p.id[1 - here] == o.id[1 - at]) continue;
+                const int s = 2 * (branch(p.name[1 - here]) == branch(o.name[at])) + (here != at);
+                if (s <= score) continue;
+                score = s;
+                best = &p;
+                bestAz = here == at ? p.azimuth + 180 : p.azimuth;
+            }
+            const double mine = l.azimuth;
+            if (best) {
+                double d = remainder(bestAz - mine, 360);
+                l.azimuth = (float)fmod(mine + d / 2 + 720, 360);
+            }
+            // What Walls makes of it, to point out where a map drawn there looks different.
+            const Passage *w = at ? (own + 1 < passages.size() ? &passages[own + 1] : nullptr) : own && passages[own - 1].id[1] == l.station ? &passages[own - 1] : nullptr;
+            bool lost = at && w && w->vertical;
+            if (at) for (auto &s : res.lruds) lost |= &s >= &res.lruds[first] && s.line > l.line && (!w || s.line < w->line) && s.line != l.line;
+            const double walls = w && !w->vertical ? mine + remainder(w->azimuth - mine, 360) / 2 : mine;
+            auto measured = [&](int i) { return l.dim[i] > 0; };
+            if (lost ? !measured(0) && !measured(1) && !measured(2) && !measured(3) : turn(walls, l.azimuth) < 1 || (!measured(0) && !measured(1))) continue;
+            if (++differing <= 10) list += (list.empty() ? "" : ", ") + std::string("line ") + std::to_string(l.line) + (lost ? " (lost)" : " (turned by " + std::to_string((int)lround(turn(walls, l.azimuth))) + " degrees)");
+        }
+        if (differing) diag("info", "The Walls program gets LRUDs at bisectors wrong here, wallsc corrects them: " + list + (differing > 10 ? " and " + std::to_string(differing - 10) + " more" : "") +
+                                    ". For the same result in Walls give these LRUDs the facing azimuth as fifth value");
+        for (size_t i = 0; i < waiting.size(); i++) {
+            waiting[i].az = res.lruds[first + i].azimuth;
+            if (opt.index) nta::lrud(res.lruds[first + i].station, waiting[i].dim);
+        }
     }
 
     void compileSurvey(const Node &n)   // leaf part of CompileBranch()
@@ -406,6 +466,10 @@ struct Compiler {
         std::vector<char> pathBuf(path.begin(), path.end());
         pathBuf.push_back(0);
         char errbuf[256];
+        const size_t firstLrud = res.lruds.size();
+        bisectors.clear();
+        passages.clear();
+        waiting.clear();
         int e = srv_Open(pathBuf.data(), &ntv, trampoline);
         if (e) {
             diag("error", std::string("Cannot open survey: ") + srv_ErrMsg(errbuf, e));
@@ -425,9 +489,14 @@ struct Compiler {
                 }
                 if (!(v->flag & NET_VEC_FIXED)) totalLength += ntv.len_ttl;
                 if (v->id[0] == v->id[1]) { e = SRV_ERR_DUPNAMES; break; }
+                if (v->flag & NET_VEC_FIXED) continue;
+                const double *d = ntv.xyz;
+                passages.push_back({{(long)v->id[0], (long)v->id[1]}, {fieldString(v->nam[0], SRV_SIZNAME), fieldString(v->nam[1], SRV_SIZNAME)},
+                                    atan2(d[0], d[1]) * 180 / M_PI, fabs(d[0]) < 0.1 && fabs(d[1]) < 0.1, (unsigned long)ntv.lineno});
             }
         }
         srv_Close();
+        faceLruds(firstLrud);
 
         if (e != SRV_ERR_EOF) {
             if (e != SRV_ERR_DISPLAYED && e != SRV_ERR_MAGDLL) {

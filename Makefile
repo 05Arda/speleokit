@@ -46,7 +46,7 @@ REVFLAGS  = -fms-compatibility -fms-compatibility-version=19 -fgnuc-version=4.2.
 OBJS = $(ENGINE_C:%=$(B)/c/%.o) $(ENGINE_CXX:%=$(B)/cxx/%.o) $(B)/platform.o $(B)/win32_shim.o $(B)/model_data.o \
        $(MODOBJS) $(LIBOBJS) $(REVOBJS)
 
-APP = $(addprefix $(B)/app/,project.o engine.o main.o review.o output.o export.o edit.o geo.o)
+APP = $(addprefix $(B)/app/,project.o engine.o main.o review.o output.o export.o edit.o geo.o shape.o map.o model.o)
 
 $(B)/wallsc: $(APP) $(OBJS)
 	$(CXX) -m32 -static -o $@ $(APP) $(OBJS)
@@ -123,7 +123,7 @@ $(B)/win32_shim.o: src/win32_shim.cpp $(wildcard compat/*.h)
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Wall -c $< -o $@
 
-$(B)/app/%.o: src/%.cpp src/app.h src/output.h src/help.h src/review.h $(B)/alias/.stamp $(B)/gen/trx_type.h $(HDRS)
+$(B)/app/%.o: src/%.cpp src/app.h src/output.h src/help.h src/review.h src/shape.h $(B)/alias/.stamp $(B)/gen/trx_type.h $(HDRS)
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Wno-writable-strings -c $< -o $@
 
@@ -151,6 +151,13 @@ $(B)/c/trx_csh/dos_io.o: CFLAGS += -Dopen=walls_open -Dremove=walls_remove
 $(B)/cxx/%.o: $(R)/%.cpp $(B)/alias/.stamp $(B)/gen/trx_type.h $(HDRS)
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(QUIET) -c $< -o $@
+
+# The parser with corrections to its LRUD handling, see src/wall-srv.sed.
+$(B)/cxx/Walls32/wall-srv.o: $(R)/Walls32/wall-srv.cpp src/wall-srv.sed $(B)/alias/.stamp $(B)/gen/trx_type.h $(HDRS)
+	@mkdir -p $(@D) $(B)/gen
+	tr -d '\r' < $< | sed -f src/wall-srv.sed > $(B)/gen/wall-srv.cpp
+	@test $$(grep -c 'CORRECTED' $(B)/gen/wall-srv.cpp) = 9 || { echo 'src/wall-srv.sed does not fit this version of wall-srv.cpp'; exit 1; }
+	$(CXX) $(CXXFLAGS) -idirafter $(R)/Walls32 $(QUIET) -c $(B)/gen/wall-srv.cpp -o $@
 
 # wallmag.cpp includes "stdafx.h": compile it through a link so compat/stdafx.h is found, not the MFC one.
 $(B)/cxx/Walls32/wallmag.o: $(R)/Walls32/wallmag.cpp $(B)/alias/.stamp $(B)/gen/trx_type.h $(HDRS)

@@ -88,7 +88,8 @@ struct Traverse {
 
 struct Note { long station; std::string text; };
 struct Flag { long station; std::string flag; };
-struct Lrud { long station; float dim[4]; float azimuth; unsigned flags; unsigned long line; std::string survey; };
+// splay: a wall shot. Then dim holds nothing, the horizontal distance, up, down, and azimuth points to the wall.
+struct Lrud { long station; float dim[4]; float azimuth; unsigned flags; unsigned long line; std::string survey; bool splay; };
 
 struct Result {
     std::vector<Diag> diags;
