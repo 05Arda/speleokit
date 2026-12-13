@@ -16,6 +16,9 @@ You need `clang`, `make` and 32-bit libraries (Arch: `lib32-glibc lib32-gcc-libs
     make -j
     make test
 
+PDF, PNG, EPS and EMF output also needs the program `rsvg-convert` when it runs (Arch: `librsvg`, Debian and Ubuntu: `librsvg2-bin`,
+Fedora: `librsvg2-tools`), and `print` needs CUPS. Everything else works without them.
+
 The result is `build/wallsc`, a static 32-bit x86 program that runs on x86 and x86-64 Linux.
 
 The original sources are not in this repository: the submodule `walls/` points to
@@ -29,11 +32,14 @@ Walls sources in the parent directory.
     build/wallsc loops    "Project.wpj" --limit 10
     build/wallsc stations "Project.wpj" --json
     build/wallsc export   "Project.wpj" svg map.svg
+    build/wallsc export   "Project.wpj" svg side.svg --profile --view 40 --gradient depth
     build/wallsc export   "Project.wpj" shp out/cave
     build/wallsc enter    "Project.wpj" PAGE1 page1.csv --units cm --write
     build/wallsc map      "Project.wpj" sheet.svg --scale 1:200 --sketch sketch.txt
+    build/wallsc render   sheet.svg sheet.pdf --tile A4
     build/wallsc model    "Project.wpj" cave.glb
     build/wallsc import   old.mak new/project.wpj
+    build/wallsc import   track.gpx surface/project.wpj
     build/wallsc replace-lines "Project.wpj" SURVEY 12 "A1	A2	10.5	45	-5" --expect A1 --write
 
 Commands that change an existing project only show a preview unless you add `--write`. When they write, they keep a
@@ -59,6 +65,9 @@ projects with Turkish text (the default is cp1252).
 | Segment tree, replacements for window classes | `src/review.cpp`, `compat/review/review_shim.h`: **new** |
 | Project and survey editing, geographic commands | `src/edit.cpp`, `src/geo.cpp`: **new** (calculations by `wallmag.cpp`) |
 | Notebook tables, map sheet, 3D model | `enter` in `src/edit.cpp`, `src/map.cpp`, `src/model.cpp`, `src/shape.cpp`: **new**; they use the stations and LRUDs that the engine computed |
+| Colors by depth, date and F-ratio | `Gradient.cpp`; its setup in `src/review.cpp` follows `compile.cpp` and `graphics.cpp` |
+| GPS data to a project, Garmin download | `wallgps.c`, `garmin.c`, `gpsutil.c`; serial port and GPX reader in `src/gps_port.c`, `src/gps.cpp`: **new** |
+| PDF, PNG, EPS, EMF, tiled sheets, printing | `src/render.cpp`: **new**; `rsvg-convert` interprets the SVG |
 | Replacements for Windows functions | `compat/`, `src/platform.c`, `src/win32_shim.cpp`: **new** |
 
 The original files are never modified. The build adapts copies of some of them in `build/`; every adaptation is visible
@@ -76,6 +85,8 @@ in the `Makefile`:
   - A wall shot measured from the wall to the station gets its height the right way up.
 
   `check` lists the lines where the Walls program gives another bisector.
+- `expshp.cpp` and `wallsvg.cpp` can draw a profile: distance along the page and elevation take the place of east and north. Walls cannot.
+- `wallgps.c` and `gpsutil.c` are corrected: Walls dates GPS tracks a day early, and places points of the southern hemisphere wrongly.
 - `expshp.cpp` shortens station prefixes to 8 characters. This fixes a bug: Walls copies longer ones into a field of
   10 bytes and overruns it.
 
@@ -97,6 +108,10 @@ Compared with files that Walls exported from the survey KRMNDR:
 **Not compared with Walls output:** shapefiles, SEF, SVG merging, text reports, segment statistics, and SEF and Compass
 import. These run, and a SEF round trip of Kaua keeps all 1493 vectors and 990 stations (length differs by 6 mm).
 
+**New and only checked on their own:** profile SVGs (coordinates checked against the station list), color gradients (the original color code, but
+not compared with a Walls screen; reading colors that Walls saved in an `.NTAC` file was not tried with a real one), the GPS download (with a
+simulated Garmin receiver, not a real one), EMF (opened in LibreOffice), and printing (with a stand-in for `lp`, not on a printer).
+
 The map sheet and the 3D model have no counterpart in Walls. Their walls pass through the measured LRUD points; between stations they are
 interpolated. The `.glb` was opened in Blender 5.3; the sheet has not been opened in Affinity yet.
 
@@ -104,6 +119,7 @@ interpolated. The `.glb` was opened in Blender 5.3; the sheet has not been opene
 
 - Linux on x86 or x86-64 only. The engine contains 32-bit x86 assembly and assumes a 32-bit `long`; ARM and macOS
   would need those parts rewritten. A Windows build has not been tried.
-- No GPS download, printing, bitmaps, metafiles or color gradients. Profile views cannot be exported to SVG, as in
-  Walls 2.2.4.
+- EMF has no transparency and no pictures: transparent parts become opaque, a sketch photo is left out.
+- The GPS download speaks the serial Garmin protocol only. Newer receivers give their `.gpx` files as a USB drive.
+- In a profile, passages are shown by their up and down measurements (`--layers +lruds`), not as an outline. `map` draws outlines.
 - The Walls repository has no license file. Ask its owners before you distribute builds.

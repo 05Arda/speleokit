@@ -188,7 +188,7 @@ public:
     int ExportSEF(CPrjListNode *pNode, const char *pathname, UINT flags);
     void ProcessSVG();
     static const char *UnitStr() { return m_ReviewScale > 1.0 ? "ft" : "m"; }
-    static double GetFRatio() { return 0; }
+    static double GetFRatio();
     static void InitViewFormat(VIEWFORMAT *pVF);
     static LPCSTR GetDatumStr(char *buf, CPrjListNode *node);
     static char *GetNetNameOfOrigin(char *name);
@@ -222,8 +222,9 @@ public:
     void StatusMsg(char *) {}
     int DoModal();
 };
-struct CGradient { COLORREF ColorFromValue(double) { return RGB_WHITE; } };
-inline CGradient *GetGradient(int) { static CGradient g; return &g; }
+typedef struct { BYTE rgbtBlue, rgbtGreen, rgbtRed; } RGBTRIPLE;
+#include "gradient.h"
+CGradient *GetGradient(int idx);   /* 0 depth, 1 date, 2 F-ratio */
 
 struct SEGSTATS {   /* statdlg.h */
     double highpoint, lowpoint, hzlength, vtlength, ttlength, exlength;
@@ -302,6 +303,13 @@ void ElimNL(char *p);
 int CompareNumericLabels(LPCSTR p, LPCSTR p1);
 LPCSTR TrimPath(const CString &path, int maxlen);
 enum { REF_FMTDM = 1, REF_FMTDMS = 2, REF_LONDIR = 4, REF_LATDIR = 8, REF_NAD27 = 254, REF_MAXDATUM = 250 };   /* Mainfrm.h */
-#define GRAD_VAL_NONSTRING -3.0   /* compile.h */
+enum { SEG_NUM_GRADIENTS = 3 };
+#define GRAD_VAL_MAXFRATIO 100.0   /* compile.h */
+#define GRAD_VAL_NONSTRING -3.0
+#define GRAD_VAL_FLOATING -2.0
+#define GRAD_VAL_FIXED -1.0
+/* profile views in SVG: called from the adapted copy of expshp.cpp */
+void profileCoords(double *xyz);
+bool profileLrud(const NTA_LRUDTREE_REC &r, const double *xy, SHP_TYP_LRUD *l);
 #define NTA_VERSION 0x0306
 #endif

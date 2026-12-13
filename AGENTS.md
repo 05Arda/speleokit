@@ -41,7 +41,9 @@ The usual job: photos of notebook pages in, a map sheet and a 3D model out.
 4. **Trace the sketch** into a text file (below) and draw the sheet:
    `wallsc map cave.wpj cave.svg --lang tr --place "..." --date ... --team "..." --sketch sketch.txt --symbols DIR`.
    Render it (`rsvg-convert -w 1600 cave.svg -o cave.png`), look at it next to the photo, and correct.
-5. **Finish in Affinity**: open the SVG; grid, outline, sketch, centreline, stations, labels and symbols are separate layers, in millimetres at scale.
+5. **PDF, PNG or paper**: `map` also writes `.pdf`, `.png`, `.eps` and `.emf`. For a sheet finished in Affinity, export it there as SVG and use
+   `render` (below).
+6. **Finish in Affinity**: open the SVG; grid, outline, sketch, centreline, stations, labels and symbols are separate layers, in millimetres at scale.
 
 ### Sketch file
 
@@ -107,13 +109,26 @@ VRML to a part of the result. `--float 12,15v` answers "what if these traverses 
 
     wallsc export P.wpj svg map.svg [--view 0] [--width 300] [--layers +prefixes,-grid] [--color vectors=FF0000]
     wallsc export P.wpj svg map.svg --merge drawing.svg --adjustable     # walls drawn in an SVG editor follow the survey
+    wallsc export P.wpj svg side.svg --profile [--view 40]               # from the side, looking towards 40 degrees
+    wallsc export P.wpj svg map.svg --gradient depth|date|error          # also for shp; the output gives the range and its colors
+    wallsc export P.wpj pdf|png|emf|eps map.pdf [options of svg]         # or: map P.wpj sheet.pdf
+    wallsc render any.svg out.pdf|.png|.emf|.eps [--dpi 300] [--tile A4 --overlap 20]
+    wallsc print sheet.svg|.pdf [--tile A4] [--printer NAME] [--copies 2]
     wallsc export P.wpj shp out/cave [--types vectors,stations,notes,flags,walls] [--latlon]
     wallsc export P.wpj wrl cave.wrl          # 3D model
     wallsc export P.wpj sef cave.sef
     wallsc import cave.sef|cave.mak|cave.dat newdir/cave.wpj             # newdir must be empty or new
+    wallsc import track.gpx|/dev/ttyUSB0 newdir/gps.wpj [--gps waypoints|tracks] [--near CAVE,500]
 
 - Existing files are only replaced with `--force`.
-- The colors that Walls saved for the project (`.NTA`) are used unless `--no-style` is given. The default background is black.
+- The colors that Walls saved for the project (`.NTA`) are used unless `--no-style` is given. The default background is black;
+  for paper add `--no-style --color background=FFFFFF,labels=000000,markers=000000,notes=000000`.
+- `--gradient error` colors shots by the F-ratio of their loop: cyan is not in a loop, green floated, yellow fixed, white good, red bad.
+- With `--profile`, `--center` is ACROSS,UP as reported by an earlier export. `--layers +lruds` draws up and down at the stations, and the wall shots (in a plan: left and right). `--merge` only takes a drawing made with the same `--view`.
+- `pdf`, `png`, `eps`, `emf` and `print` keep the true scale. `--tile` spreads a large drawing over sheets with crosses for joining them.
+  They need `rsvg-convert`; the error message says how to install it. Ask the user before you `print`.
+- GPS data becomes a project of its own: waypoints as `#FIX` points, tracks as shots, one survey for each UTM zone. `/dev/ttyUSB0` downloads from an
+  older Garmin receiver with a serial cable. Newer ones show up as a USB drive with `.gpx` files. GPS heights are rough.
 - `shp` needs a branch with a reference and `grid=on`, and `#FIX` points in UTM to land in the right place.
 - A SEF round trip keeps stations and lengths, not variance settings or floated traverses.
 
@@ -160,4 +175,4 @@ A timestamped `.bak` is kept next to each changed file. A change that adds surve
 
 ## Not available
 
-GPS download, printing, bitmaps and metafiles, color gradients, profile views in SVG (Walls cannot export them either).
+Screen features of Walls such as the interactive map and the gradient editor (`--color` and `--gradient` replace them).

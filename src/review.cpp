@@ -8,6 +8,7 @@
 
 // ---- globals of compile.h, plotview.cpp, segview.cpp ----
 
+double walls_profile = -1;   // the direction of view while a profile is written (wallsvg.cpp)
 static CSegView theSegView;
 static CPlotView thePlotView;
 static CPrjDoc theDoc;
@@ -380,6 +381,7 @@ static CPrjListNode *buildNodes(const Project &prj, const Node &branch)
 
 // ---- .NTA writer: the database half of srv_CB() and AddSegment() in compile.cpp ----
 
+static std::string gradientFile;
 static CTRXFile oldSEG;
 static bool haveOld;
 
@@ -414,6 +416,7 @@ bool nta::create(const std::string &path, const std::string &styleFile, bool fee
     pixSEGHDR = (SEGHDR *)ixSEG.ExtraPtr();
     initHeader(pixSEGHDR, feet);
     haveOld = false;
+    gradientFile = styleFile.empty() ? "" : styleFile + (islower((unsigned char)styleFile.back()) ? "c" : "C");
     if (!styleFile.empty() && !oldSEG.Open(styleFile.c_str(), CTRXFile::ReadOnly)) {
         if (*(WORD *)oldSEG.ExtraPtr() == NTA_VERSION && oldSEG.SizExtra() == sizeof(SEGHDR)) {
             memcpy(pixSEGHDR, oldSEG.ExtraPtr(), sizeof(SEGHDR));
@@ -448,7 +451,6 @@ void nta::segment(const std::string &path, int id)
     if (pixSEGHDR->style[HDR_BKGND].LineColor() == 0) st.SetLineColor(RGB_BLUEGREEN);
     if (haveOld && !oldSEG.Find(key)) {
         oldSEG.GetRec(&st, sizeof(st));
-        st.lineidx &= ~SEG_MSK_GRADIDX;   // gradients live in a separate file that is not read
     }
     st.seg_id = (WORD)id;
     ixSEG.InsertKey(&st, key);
@@ -603,6 +605,154 @@ static bool initSegTree(std::string &error)   // CSegView::InitSegTree()
     return true;
 }
 
+// ---- colors by depth, date and F-ratio: GetGradient() in graphics.cpp, the rest from compile.cpp and segview.cpp ----
+
+static CGradient gradients[SEG_NUM_GRADIENTS];
+static std::map<long, double> fRatios;   // traverse -> its value in the gradient
+
+double CPrjDoc::GetFRatio()
+{
+    auto it = fRatios.find(pPLT->str_id);
+    return it == fRatios.end() ? GRAD_VAL_NONSTRING : it->second;
+}
+
+static void initFRatios(const Result &res)
+{
+    auto value = [](double f, double uve, const std::string &status) {
+        return status == "float" || status == "bridge" ? GRAD_VAL_FLOATING : status == "fixed" ? GRAD_VAL_FIXED : f >= 0 ? f : uve;
+    };
+    fRatios.clear();
+    for (const Traverse &t : res.traverses) {
+        double h = value(t.fH, t.uveH, t.statusH), v = value(t.fV, t.uveV, t.statusV);
+        if (h >= 0) { if (v >= 0) h = (2 * h + v) / 3; }
+        else if (v >= 0) h = v;
+        fRatios[t.id] = __min(GRAD_VAL_MAXFRATIO, h);
+    }
+}
+
+static bool loadGradients(const std::string &path)   // the MFC archive of a CObArray with three CGradient objects
+{
+    FILE *f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    CArchive ar(f);
+    WORD count, tag, schema, len;
+    ar >> count;
+    bool ok = count == SEG_NUM_GRADIENTS;
+    for (int i = 0; ok && i < SEG_NUM_GRADIENTS; i++) {
+        ar >> tag;
+        if (tag == 0xFFFF) {   // the class is described before its first object
+            char name[32] = "";
+            ar >> schema >> len;
+            ok = schema == 1 && len == 9 && ar.Read(name, len) && !memcmp(name, "CGradient", 9);
+        }
+        else ok = (tag & 0x8000) != 0;
+        // The number of pegs follows 44 bytes of other members; do not trust it blindly.
+        long at = ftell(f);
+        int pegs = -1;
+        if (ok) ok = !fseek(f, at + 40, SEEK_SET) && fread(&pegs, 4, 1, f) == 1 && pegs >= 0 && pegs < 1000 && !fseek(f, at, SEEK_SET);
+        if (ok) gradients[i].Serialize(ar);
+        ok = ok && ar.ok;
+    }
+    fclose(f);
+    return ok;
+}
+
+static void initGradients(const std::string &saved)
+{
+    if (!saved.empty() && loadGradients(saved)) return;
+    if (!saved.empty() && !_access(saved.c_str(), 0)) log_.push_back({false, "The colors in " + saved + " could not be read; using the standard ones"});
+    for (int i = 0; i < SEG_NUM_GRADIENTS; i++) gradients[i] = *std::unique_ptr<CGradient>(new CGradient);
+    auto set = [](CGradient &g, COLORREF a, COLORREF b, CGradient::InterpolationMethod m) { g.SetStartPegColor(a); g.SetEndPegColor(b); g.SetInterpolationMethod(m); };
+    set(gradients[0], RGB_BLUE, RGB_YELLOW, CGradient::HSLLongest);
+    set(gradients[1], RGB_BLUE, RGB_RED, CGradient::HSLLongest);
+    set(gradients[2], RGB_CYAN, RGB_RED, CGradient::Linear);
+}
+
+CGradient *GetGradient(int idx)
+{
+    CGradient &g = gradients[idx];
+    if (g.StartValue() < g.EndValue()) return &g;
+    double lo = DBL_MAX, hi = -DBL_MAX, lastZ = 0;   // CPrjDoc::GetValueRange()
+    bool haveZ = false;
+    const DWORD keep = dbNTP.Position();
+    for (DWORD rec = idx == 2 ? pNTN->plt_id1 : 1; rec <= (idx == 2 ? (DWORD)pNTN->plt_id2 : dbNTP.NumRecs()) && !dbNTP.Go(rec); rec++) {
+        if (!pPLT->end_id || (idx && !pPLT->vec_id)) { haveZ = false; continue; }
+        double v;
+        if (idx == 0) {
+            const double z = (lastZ + pPLT->xyz[2]) / 2;
+            const bool use = haveZ && pPLT->vec_id;
+            lastZ = pPLT->xyz[2];
+            haveZ = true;
+            if (!use) continue;
+            v = z;
+        }
+        else if (idx == 1) {
+            v = trx_DateToJul(pPLT->date);
+            if (v <= TRX_EMPTY_DATE) continue;
+        }
+        else v = pPLT->str_id ? CPrjDoc::GetFRatio() : GRAD_VAL_NONSTRING;
+        lo = __min(lo, v);
+        hi = __max(hi, v);
+    }
+    dbNTP.Go(keep);
+    if (idx == 2) {   // CPrjDoc::InitGradValues()
+        g.m_fStartValue = -3.0;
+        g.m_fEndValue = __max(3.0, hi);
+        for (int i = g.GetPegCount(); i;) g.RemovePeg(--i);
+        g.AddPeg(RGB_YELLOW, g.PosFromValue(-1.0));
+        g.AddPeg(RGB_WHITE, g.PosFromValue(0.0));
+    }
+    else {
+        if (lo > hi) lo = hi = idx ? TRX_EMPTY_DATE : 0;
+        if (lo == hi) { lo -= idx ? 0 : 10; hi += idx ? 15 : 10; }
+        g.m_fStartValue = lo;
+        g.m_fEndValue = hi;
+    }
+    return &g;
+}
+
+bool review::setGradient(int by, GradientRange &r)
+{
+    for (int i = 0; i < (int)ixSEG.NumRecs(); i++) {
+        styletyp &st = pSV->m_pSegments[i].m_pSeg->style;
+        st.lineidx = (BYTE)((st.lineidx & ~SEG_MSK_GRADIDX) | (by << SEG_SHF_GRADIDX));
+    }
+    CGradient *g = GetGradient(by - 1);
+    auto value = [&](double v) { char buf[16]; if (by != 2) { sprintf(buf, "%.2f", v); return std::string(buf); } return v <= TRX_EMPTY_DATE ? std::string() : std::string(trx_JulToDateStr((int)v, buf)); };
+    auto color = [&](COLORREF c) { char buf[8]; sprintf(buf, "%02X%02X%02X", GetRValue(c), GetGValue(c), GetBValue(c)); return std::string(buf); };
+    r.from = value(g->StartValue());
+    r.to = value(g->EndValue());
+    r.fromColor = color(g->ColorFromPosition(0));
+    r.toColor = color(g->ColorFromPosition(1));
+    return by != 2 || !r.from.empty();
+}
+
+// ---- profile views in SVG ----
+
+static double sinP, cosP;
+void profileCoords(double *xyz)   // TransAx(), TransAy()
+{
+    xyz[0] = xyz[0] * cosP - xyz[1] * sinP;
+    xyz[1] = xyz[2];
+}
+bool profileLrud(const NTA_LRUDTREE_REC &r, const double *xy, SHP_TYP_LRUD *l)
+{
+    auto has = [](float d) { return d != LRUD_BLANK && d != LRUD_BLANK_NEG; };
+    const bool up = has(r.dim[2]), down = has(r.dim[3]);
+    l->flags = 0;
+    l->xyFr[0] = l->xyTo[0] = xy[0];
+    l->xyFr[1] = l->xyTo[1] = xy[1];
+    if (r.dim[0] == LRUD_BLANK_NEG) {   // a wall shot
+        if (has(r.dim[1]) && has(r.az)) l->xyTo[0] += r.dim[1] * (sin(r.az * U_DEGREES) * cosP - cos(r.az * U_DEGREES) * sinP);
+        l->xyTo[1] += (up ? r.dim[2] : 0) - (down ? r.dim[3] : 0);
+    }
+    else {
+        if (up) l->xyFr[1] += r.dim[2];
+        if (down) l->xyTo[1] -= r.dim[3];
+    }
+    return l->xyFr[0] != l->xyTo[0] || l->xyFr[1] != l->xyTo[1];
+}
+
 static void initSegStats()   // CSegView::InitSegStats()
 {
     int max_id = (int)ixSEG.NumRecs();
@@ -641,7 +791,7 @@ static void initSegStats()   // CSegView::InitSegStats()
     }
 }
 
-bool review::open(const std::string &stem, const Project &prj, const Node &branch, int component, std::string &error)
+bool review::open(const std::string &stem, const Project &prj, const Node &branch, int component, const Result &res, std::string &error)
 {
     workStem = stem;
     log_.clear();
@@ -664,6 +814,8 @@ bool review::open(const std::string &stem, const Project &prj, const Node &branc
     if (component < 1 || dbNTN.Go(component) || pNTN->flag == NET_SURVEY_FLAG) { error = "There is no component " + std::to_string(component); return false; }
     if (!initSegTree(error)) return false;
     initSegStats();
+    initFRatios(res);
+    initGradients(gradientFile);
     CSegView::GetPrefixRecs();
     selected = pSV->m_pSegments;
 
@@ -828,7 +980,7 @@ static int defaultView(const Node *n)   // CPrjListNode::InheritedView()
     return n->parent ? (int)v - 1 : (int)v;
 }
 
-static void dfltFrame(double frameW, double frameH, double &view, double &width, double *mid)   // GetDfltScale()
+static void dfltFrame(double frameW, double frameH, double &view, double &width, double *mid, bool profile = false)   // GetDfltScale()
 {
     double xrng = pNTN->xyzmax[0] - pNTN->xyzmin[0], yrng = pNTN->xyzmax[1] - pNTN->xyzmin[1];
     for (int i = 0; i < 3; i++) mid[i] = pNTN->xyzmin[i] + (pNTN->xyzmax[i] - pNTN->xyzmin[i]) / 2;
@@ -843,7 +995,7 @@ static void dfltFrame(double frameW, double frameH, double &view, double &width,
     }
     if (width > 0) return;
     double s = fabs(sin(view * U_DEGREES)), c = fabs(cos(view * U_DEGREES));
-    double w = xrng * c + yrng * s, h = xrng * s + yrng * c;
+    double w = xrng * c + yrng * s, h = profile ? pNTN->xyzmax[2] - pNTN->xyzmin[2] : xrng * s + yrng * c;
     if (w < 1.0) w = 1.0;   // a single vertical shot
     width = w * 1.1;
     if (h && h * 1.1 * frameW / frameH > width) width = h * 1.1 * frameW / frameH;
@@ -859,7 +1011,12 @@ bool review::exportSvg(const SvgOptions &o, SvgResult &r)   // CSegView::OnSvgEx
 {
     size_t from = log_.size();
     double view = o.view, width = o.width, mid[3];
-    dfltFrame(o.frameW, o.frameH, view, width, mid);
+    dfltFrame(o.frameW, o.frameH, view, width, mid, o.profile);
+    if (o.profile) {
+        sinP = sin(view * U_DEGREES);
+        cosP = cos(view * U_DEGREES);
+        profileCoords(mid);
+    }
     if (o.haveCenter) { mid[0] = o.centerE; mid[1] = o.centerN; }
 
     SVG_VIEWFORMAT svg;
@@ -879,7 +1036,7 @@ bool review::exportSvg(const SvgOptions &o, SvgResult &r)   // CSegView::OnSvgEx
     svg.offLabelY = (float)CPlotView::m_mfPrint.iOffLabelY;
     svg.frameThick = (float)CPlotView::m_mfPrint.iFrameThick;
     svg.fMaxDiff = svg.fMaxDiff2 = -1.0f;
-    svg.view = view;
+    svg.view = o.profile ? 0 : view;
     svg.width = o.frameW * 72.0;
     svg.height = o.frameH * 72.0;
     svg.scale = svg.width / width;
@@ -896,10 +1053,15 @@ bool review::exportSvg(const SvgOptions &o, SvgResult &r)   // CSegView::OnSvgEx
     if (!_access(o.out.c_str(), 0)) svg.flags |= SVG_EXISTS;
     CSvgAdv::LoadAdvParams(&svg.advParams, !o.merge.empty());
     svg.advParams.decimals = (WORD)o.decimals;
+    if (o.lruds) svg.advParams.uFlags |= SVG_ADV_LRUDBARS;
 
     overwriteOk = o.overwrite;
     CExpSvgDlg dlg;
+    bProfile = o.profile;
+    walls_profile = o.profile ? view : -1;
     int e = pSV->ExportSVG(&dlg, &svg);
+    bProfile = FALSE;
+    walls_profile = -1;
     overwriteOk = false;
     r.view = view;
     r.width = width;

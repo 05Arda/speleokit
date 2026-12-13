@@ -42,17 +42,22 @@ struct SvgOptions {
     double labelPt = 6, notePt = 6, titlePt = 6;
     int decimals = 3;
     bool overwrite = false;
+    bool lruds = false;              // bars at the stations: left and right, or up and down in a profile
+    bool profile = false;            // elevations upwards on the page; view is then the direction one looks in
 };
 
 struct SvgResult { double view = 0, width = 0, height = 0, centerE = 0, centerN = 0, maxShift = -1, maxShift2 = -1; std::string shiftAt, shiftAt2; };
 
 // Results of the compiled branch (work files stem.NTV, .NTS, .NTP, .NTN, .NTA).
-bool open(const std::string &stem, const Project &prj, const Node &branch, int component, std::string &error);
+bool open(const std::string &stem, const Project &prj, const Node &branch, int component, const Result &res, std::string &error);
 void close();
 std::vector<Message> &messages();
 
 std::vector<SegmentStats> segments();
 bool selectSegment(const std::string &pathOrTitle);          // limits reports, SHP and WRL to one branch of the tree
+// Colors shots by 1 depth, 2 date or 3 F-ratio, with the colors chosen in Walls if it saved any.
+struct GradientRange { std::string from, to, fromColor, toColor; };
+bool setGradient(int by, GradientRange &r);
 void setColor(const std::string &what, unsigned rgb);        // see review.cpp; "" on unknown names is ignored
 
 bool exportShp(const std::string &dir, const std::string &base, unsigned flags);

@@ -345,7 +345,8 @@ struct Svg {
 int cmdMap(Command &c)
 {
     const std::string path = c.arg(1);
-    if (path.size() < 5 || strcasecmp(path.c_str() + path.size() - 4, ".svg")) return c.fail("the output is an .svg file", USAGE_ERROR);
+    if (!isDrawing(path) && (path.size() < 5 || strcasecmp(path.c_str() + path.size() - 4, ".svg"))) return c.fail("the output is an .svg, .pdf, .png, .eps or .emf file", USAGE_ERROR);
+    for (const char *o : {"dpi", "tile", "overlap"}) if (c.has(o) && !isDrawing(path)) return c.fail(std::string("--") + o + " does not apply to .svg", USAGE_ERROR);
     struct stat st;
     if (!stat(path.c_str(), &st) && !c.has("force")) return c.fail(path + " exists; add --force to replace it", FAILURE);
     const std::string lang = c.get("lang", "en");
@@ -701,10 +702,16 @@ int cmdMap(Command &c)
     o.close();
     o.s += "</svg>\n";
 
-    FILE *f = fopen(path.c_str(), "wb");
-    if (!f) return c.fail("cannot create " + path, FAILURE);
-    bool ok = fwrite(o.s.data(), 1, o.s.size(), f) == o.s.size();
-    if (fclose(f) || !ok) return c.fail("cannot write " + path, FAILURE);
+    if (isDrawing(path)) {
+        int code = writeDrawing(c, o.s, "", path);
+        if (code) return code;
+    }
+    else {
+        FILE *f = fopen(path.c_str(), "wb");
+        if (!f) return c.fail("cannot create " + path, FAILURE);
+        bool ok = fwrite(o.s.data(), 1, o.s.size(), f) == o.s.size();
+        if (fclose(f) || !ok) return c.fail("cannot write " + path, FAILURE);
+    }
     if (!c.branch->inherited(1 << 6)) c.out.diags.push_back({"info", "", "The project does not derive declination from dates, so north on the sheet is magnetic unless the surveys set DECL= themselves", 0, 0});
     if (omitted) c.out.diags.push_back({"info", "", str(omitted) + " station labels were left out for lack of room; a larger scale shows more", 0, 0});
     auto add = [&](const char *key, const std::string &v) { c.out.summary.push_back({key, v}); };

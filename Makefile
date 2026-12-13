@@ -36,7 +36,7 @@ WIN32     = -Icompat/mfc -I$(R)/expatlib_2010-10-10 -I$(R)/zlib-1.2.8 -DXML_STAT
 
 # Export and report code of the application itself. It is written against MFC views; compat/review/review_shim.h
 # replaces those, so every application header these files include is an empty stub in $(B)/review.
-REVIEW    = expshp expwrl expsef lrudshp hull2d plotlrud seglist ntfile seghier
+REVIEW    = Gradient expshp expwrl expsef lrudshp hull2d plotlrud seglist ntfile seghier
 REVOBJS   = $(REVIEW:%=$(B)/review/%.o)
 STUBS     = stdafx walls prjdoc prjview segview plotview compview compile expavdlg svgadv ExpSvgDlg SvgProc magdlg \
             expsefd statdlg filebuf listdlg dragdrop
@@ -44,9 +44,9 @@ REVFLAGS  = -fms-compatibility -fms-compatibility-version=19 -fgnuc-version=4.2.
             -include windows.h -include review_shim.h
 
 OBJS = $(ENGINE_C:%=$(B)/c/%.o) $(ENGINE_CXX:%=$(B)/cxx/%.o) $(B)/platform.o $(B)/win32_shim.o $(B)/model_data.o \
-       $(MODOBJS) $(LIBOBJS) $(REVOBJS)
+       $(MODOBJS) $(LIBOBJS) $(REVOBJS) $(B)/gps/gps.o
 
-APP = $(addprefix $(B)/app/,project.o engine.o main.o review.o output.o export.o edit.o geo.o shape.o map.o model.o)
+APP = $(addprefix $(B)/app/,project.o engine.o main.o review.o output.o export.o edit.o geo.o shape.o map.o model.o render.o gps.o)
 
 $(B)/wallsc: $(APP) $(OBJS)
 	$(CXX) -m32 -static -o $@ $(APP) $(OBJS)
@@ -74,12 +74,17 @@ $(B)/mod/wallisef.o: FIX = -e 's/bookname : "PROJECT"/bookname : (char *)"PROJEC
   -e 's/dirnest ? "8" : "3"/(char *)(dirnest ? "8" : "3")/' -e 's/cfg_argv\[1\] : "";/cfg_argv[1] : (char *)"";/'
 $(B)/mod/wall-wrl.o: FIX = -e 's/LPSTR marker = .*;/va_list marker; va_start(marker, format);/'
 # Walls unloads wallsvg.dll after each use; its variables get their own sections so that they can be reset.
-$(B)/mod/wallsvg.o: FIX = -e '1i\#pragma clang section bss="svgbss" data="svgdata"' -e 's/SHP_STATUSMSG, "")/SHP_STATUSMSG, (LPVOID)"")/'
+$(B)/mod/wallsvg.o: FIX = -e '1i\#pragma clang section bss="svgbss" data="svgdata"' -e 's/SHP_STATUSMSG, "")/SHP_STATUSMSG, (LPVOID)"")/' \
+  -e 's/^static SVG_VIEWFORMAT \*pSVG;/& extern double walls_profile;/' -e 's/OUTS(" Plan: ");/OUTS(walls_profile >= 0 ? " Profile: " : " Plan: ");/' \
+  -e 's/OUTS(fltstr(pSVG->view, 6));/OUTS(fltstr(walls_profile >= 0 ? walls_profile : pSVG->view, 6));/' \
+  -e 's/strstr(refbuf, " Plan: ")/strstr(refbuf, walls_profile >= 0 ? " Profile: " : " Plan: ")/' -e 's/sscanf(p + 7, "%lf Scale/sscanf(strchr(p, 0x3a) + 1, "%lf Scale/' \
+  -e 's/^\t*mrgViewA \*= U_DEGREES;/if (walls_profile >= 0) { if (fabs(mrgViewA - walls_profile) > 0.01) return SVG_ERR_REFFORMAT; mrgViewA = 0; }\n&/'
 # As in the release build of Walls, ASSERT does nothing in the code that came from the application and its DLLs.
 $(MODOBJS) $(REVOBJS): COMMON += -DNDEBUG
-$(MODOBJS): $(B)/alias/.stamp $(B)/gen/trx_type.h $(wildcard compat/*.h compat/mfc/*.h)
+$(MODOBJS): Makefile $(B)/alias/.stamp $(B)/gen/trx_type.h $(wildcard compat/*.h compat/mfc/*.h)
 	@mkdir -p $(@D) $(B)/gen
-	sed $(FIX) $(SRC) > $(B)/gen/$(notdir $(SRC))
+	tr -d '\r' < $(SRC) | sed $(FIX) > $(B)/gen/$(notdir $(SRC))
+	@test $$(grep -c walls_profile $(B)/gen/$(notdir $(SRC))) = $(if $(filter svg,$(MODNAME)),5,0) || { echo "the changes to $(notdir $(SRC)) do not fit this version"; exit 1; }
 	$(CXX) $(WIN32) -fms-compatibility -fms-compatibility-version=19 -fgnuc-version=4.2.1 $(COMMON) -std=gnu++98 $(QUIET) $(if $(filter css util,$(MODNAME)),-DWALLS_MODULE_UTILITY -I$(R)/Walls32/wallcss) \
 	  -I$(dir $(SRC)) -DExport=$(MODNAME)_Export -DErrMsg=$(MODNAME)_ErrMsg -DImport=$(MODNAME)_Import \
 	  -c $(B)/gen/$(notdir $(SRC)) -o $@
@@ -91,10 +96,17 @@ $(B)/review/seghier.o:  CUT = /^void CSegListNode::InitHorzExtent/,$$d
 $(B)/review/seghier.o:  CUT += ; s/pNode->Title() : ""/pNode->Title() : (char *)""/
 # Walls copies prefixes of up to 26 characters into fields of 10: use a version that keeps to the field.
 $(B)/review/expshp.o:   CUT = s/CSegView::GetPrefix(/getShortPrefix(/; s/pData = EXP_/pData = (LPVOID)EXP_/
-$(B)/review/%.o: $(R)/Walls32/%.cpp $(B)/alias/.stamp $(B)/gen/trx_type.h $(wildcard compat/*.h compat/mfc/*.h compat/review/*.h)
+# Profile views: stations get their place on the page as coordinates, and up and down are drawn instead of left and right.
+$(B)/review/expshp.o:   CUT += ; s/memcpy(xyz, pPLT->xyz, 3 \* sizeof(double));/& if (bProfile) profileCoords(xyz);/; \
+  s/VERIFY(!ixSEG.GetRec(&lrud, ixSEG.SizRec()));/& if (bProfile) { if (profileLrud(lrud, xy, pL)) break; continue; }/
+$(B)/review/expshp.o:   MUST = profileCoords profileLrud
+# The colors, without the code that draws them on the screen.
+$(B)/review/Gradient.o: CUT = s/"Gradient.h"/"gradient.h"/; /^void CGradient::Make8BitPalette/,/^}/d; /^void CGradient::MakePalette/,/^}/d; /^void CGradient::FillRect/,/^}/d
+$(B)/review/%.o: $(R)/Walls32/%.cpp Makefile $(B)/alias/.stamp $(B)/gen/trx_type.h $(wildcard compat/*.h compat/mfc/*.h compat/review/*.h)
 	@mkdir -p $(@D)
 	@for h in $(STUBS); do : > $(@D)/$$h.h; done
 	sed '$(CUT)' $< > $(@D)/$*.cpp
+	@for w in $(MUST); do grep -q $$w $(@D)/$*.cpp || { echo "the changes to $*.cpp do not fit this version"; exit 1; }; done
 	$(CXX) $(REVFLAGS) -std=gnu++98 $(QUIET) -c $(@D)/$*.cpp -o $@
 
 $(B)/app/review.o: src/review.cpp src/review.h src/app.h $(B)/gen/strings.inc $(B)/alias/.stamp $(B)/gen/trx_type.h \
@@ -106,6 +118,21 @@ $(B)/app/review.o: src/review.cpp src/review.h src/app.h $(B)/gen/strings.inc $(
 $(B)/gen/strings.inc: $(R)/Walls32/Walls.rc $(R)/Walls32/resource.h src/strings.awk
 	@mkdir -p $(@D)
 	tr -d '\r' < $(R)/Walls32/resource.h | cat - $(R)/Walls32/Walls.rc | tr -d '\r' | awk -f src/strings.awk > $@
+
+# The GPS download: one object in which only the entry point is visible. Changes: no signal handlers; % in project names;
+# tracks were dated a day early; southern hemisphere: northings count from -10000 km and the zone is negative, as elsewhere in Walls.
+$(B)/gps/gps.o: $(addprefix $(R)/Walls32/wallgps/,wallgps.c garmin.c gpsutil.c gps.h) src/gps_port.c src/gps_port.h Makefile $(wildcard compat/gps/*.h) $(B)/alias/.stamp $(B)/gen/trx_type.h
+	@mkdir -p $(@D)
+	for f in wallgps garmin gpsutil; do tr -d '\r' < $(R)/Walls32/wallgps/$$f.c | sed -e '/^\tsignal(SIG/d' -e 's/fprintf(fpprj, buf);/fputs(buf, fpprj);/' \
+	  -e 's/PrjWrite(PRJ_CFG_NAME, buf);/PrjWrite(PRJ_CFG_NAME, "%s", buf);/' -e 's/\*y = 10000000.0 - \*y;/*y = 10000000.0 + *y;/' \
+	  -e 's/jb - jd - (30.6001 \* je)/jb - jd - (long)(30.6001 * je)/' \
+	  -e 's/^\t\tatoi(zoneList\[z\]),/\t\t(zd->la.bNeg ? -1 : 1) * atoi(zoneList[z]),/' > $(@D)/$$f.c; done
+	@test $$(cat $(@D)/wallgps.c $(@D)/gpsutil.c | grep -c 'bNeg ? -1\|fputs(buf, fpprj)\|NAME, "%s"\|10000000.0 + \|(long)(30.6001\|signal(') = 5 || { echo 'the changes to wallgps.c do not fit this version'; exit 1; }
+	cp src/gps_port.c $(@D)/port.c
+	for f in wallgps garmin gpsutil port; do $(CC) $(CFLAGS) $(QUIET) -Icompat/gps -idirafter $(R)/Walls32/wallgps -Isrc -include gps_shim.h $$([ $$f = wallgps ] && echo -DGPS_MAIN) \
+	  -DImport=gps_Import -DErrMsg=gps_ErrMsg -c $(@D)/$$f.c -o $(@D)/$$f.part || exit 1; done
+	ld -r -m elf_i386 -d -o $@ $(@D)/wallgps.part $(@D)/garmin.part $(@D)/gpsutil.part $(@D)/port.part
+	objcopy --keep-global-symbol=gps_project $@
 
 $(B)/zlib/%.o: $(R)/zlib-1.2.8/%.c
 	@mkdir -p $(@D)
@@ -119,11 +146,13 @@ $(B)/georef/%.o: $(R)/libgeoref/%.cpp $(B)/alias/.stamp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(QUIET) -c $< -o $@
 
+$(B)/app/render.o $(B)/app/gps.o: CXXFLAGS += -idirafter $(R)/expatlib_2010-10-10 -DXML_STATIC
+
 $(B)/win32_shim.o: src/win32_shim.cpp $(wildcard compat/*.h)
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Wall -c $< -o $@
 
-$(B)/app/%.o: src/%.cpp src/app.h src/output.h src/help.h src/review.h src/shape.h $(B)/alias/.stamp $(B)/gen/trx_type.h $(HDRS)
+$(B)/app/%.o: src/%.cpp src/app.h src/output.h src/help.h src/review.h src/shape.h src/gps_port.h $(B)/alias/.stamp $(B)/gen/trx_type.h $(HDRS)
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Wno-writable-strings -c $< -o $@
 

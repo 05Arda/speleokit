@@ -109,14 +109,27 @@ static int withReview(Command &c, const std::function<int(const Result &)> &fn)
         if (eq == std::string::npos || !parseColor(kv.substr(eq + 1), rgb)) return c.fail("--color takes NAME=RRGGBB, not " + kv, USAGE_ERROR);
         colors.push_back({kv.substr(0, eq), rgb});
     }
+    static const char *const gradientNames[] = {"depth", "date", "error"};
+    int by = 0;
+    for (int i = 0; i < 3; i++) if (c.get("gradient") == gradientNames[i]) by = i + 1;
+    if (c.has("gradient") && !by) return c.fail("--gradient is depth, date or error", USAGE_ERROR);
     Result r;
     int result = OK;
     std::string failure;
     co.review = [&](const std::string &stem, Result &res) {
         std::string error;
-        if (!review::open(stem, c.prj, *c.branch, (int)c.number("component", 1), error)) { failure = error; result = NOT_FOUND; }
+        if (!review::open(stem, c.prj, *c.branch, (int)c.number("component", 1), res, error)) { failure = error; result = NOT_FOUND; }
         else {
             for (auto &k : colors) { bool ok; review::setColor(ansi(k.first, ok), k.second); }
+            if (by) {
+                review::GradientRange g;
+                if (!review::setGradient(by, g)) c.out.diags.push_back({"warning", "", "No shot has a date, so all have the same color", 0, 0});
+                c.out.summary.push_back({"gradient", quoted(gradientNames[by - 1])});
+                c.out.summary.push_back({"gradient_from", by == 2 ? quoted(g.from) : g.from});
+                c.out.summary.push_back({"gradient_from_color", quoted(g.fromColor)});
+                c.out.summary.push_back({"gradient_to", by == 2 ? quoted(g.to) : g.to});
+                c.out.summary.push_back({"gradient_to_color", quoted(g.toColor)});
+            }
             bool ok = true;
             std::string seg = ansi(c.get("segment"), ok);
             if (!seg.empty() && !review::selectSegment(seg)) { failure = "no segment " + c.get("segment") + " (see: segments)"; result = NOT_FOUND; }
@@ -150,7 +163,7 @@ static int outputPath(Command &c, const std::string &path)   // refuses to overw
 static int exportSvg(Command &c, const std::string &path)
 {
     static const Bit layers[] = {{"grid", 1}, {"vectors", 2}, {"flags", 4}, {"labels", 8}, {"notes", 16}, {"walls", 1 << 5},
-                                 {"detail", 1 << 6}, {"legend", 1 << 7}, {"prefixes", 1 << 15}, {0, 0}};
+                                 {"detail", 1 << 6}, {"legend", 1 << 7}, {"prefixes", 1 << 15}, {"lruds", 1 << 30}, {0, 0}};
     review::SvgOptions o;
     std::string bad;
     o.out = path;
@@ -167,6 +180,8 @@ static int exportSvg(Command &c, const std::string &path)
         o.flags |= ((1 << 5) | (1 << 6) | (1 << 7)) << 16;
     }
     if (c.has("layers") && !bits(c.get("layers"), layers, o.flags, bad)) return c.fail(bad, USAGE_ERROR);
+    o.lruds = o.flags & 1 << 30;
+    o.flags &= ~(1u << 30);
     if (c.has("adjustable")) {
         if ((o.flags & 10) != 10) return c.fail("--adjustable needs the vectors and labels layers", USAGE_ERROR);
         o.flags |= 1 << 12;
@@ -178,12 +193,13 @@ static int exportSvg(Command &c, const std::string &path)
     }
     o.view = c.number("view", -1);
     if (c.has("view") && (o.view < 0 || o.view >= 360)) return c.fail("--view is a direction from 0 to 359", USAGE_ERROR);
+    o.profile = c.has("profile");
     o.width = c.number("width", 0);
     if (c.has("width") && o.width <= 0) return c.fail("--width is a positive number of metres", USAGE_ERROR);
     if (c.has("page") && (sscanf(c.get("page").c_str(), "%lfx%lf", &o.frameW, &o.frameH) != 2 || o.frameW < 0.5 || o.frameH < 0.5))
         return c.fail("--page is WIDTHxHEIGHT in inches, for example 9.5x7.5", USAGE_ERROR);
     if (c.has("center")) {
-        if (sscanf(c.get("center").c_str(), "%lf,%lf", &o.centerE, &o.centerN) != 2) return c.fail("--center is EAST,NORTH in metres", USAGE_ERROR);
+        if (sscanf(c.get("center").c_str(), "%lf,%lf", &o.centerE, &o.centerN) != 2) return c.fail(o.profile ? "--center is ACROSS,UP in metres, as center_across and center_up of an earlier export" : "--center is EAST,NORTH in metres", USAGE_ERROR);
         o.haveCenter = true;
     }
     o.grid = c.number("grid", 100);
@@ -204,8 +220,8 @@ static int exportSvg(Command &c, const std::string &path)
         c.out.summary.push_back({"view", num(r.view)});
         c.out.summary.push_back({"frame_width_m", num(r.width)});
         c.out.summary.push_back({"frame_height_m", num(r.height)});
-        c.out.summary.push_back({"center_east", num(r.centerE)});
-        c.out.summary.push_back({"center_north", num(r.centerN)});
+        c.out.summary.push_back({o.profile ? "center_across" : "center_east", num(r.centerE)});
+        c.out.summary.push_back({o.profile ? "center_up" : "center_north", num(r.centerN)});
         if (r.maxShift >= 0) {
             c.out.summary.push_back({"max_shift_m", num(r.maxShift)});
             c.out.summary.push_back({"max_shift_at", quoted(r.shiftAt)});
@@ -254,7 +270,7 @@ int cmdExport(Command &c)
         return OK;
     }
 
-    if (c.args.size() < 3) return c.fail("usage: wallsc export <project.wpj> svg|shp|wrl|sef <output>", USAGE_ERROR);
+    if (c.args.size() < 3) return c.fail("usage: wallsc export <project.wpj> svg|pdf|png|emf|eps|shp|wrl|sef <output>", USAGE_ERROR);
     const std::string path = absolute(c.arg(2));
     int code;
     if (kind == "shp") {
@@ -291,10 +307,24 @@ int cmdExport(Command &c)
         }
         return code;
     }
-    if (kind != "svg" && kind != "wrl" && kind != "sef") return c.fail("export formats are svg, shp, wrl and sef", USAGE_ERROR);
+    const bool drawing = kind == "pdf" || kind == "png" || kind == "emf" || kind == "eps";
+    if (!drawing && kind != "svg" && kind != "wrl" && kind != "sef") return c.fail("export formats are svg, pdf, png, emf, eps, shp, wrl and sef", USAGE_ERROR);
+    if (drawing && !endsWith(path, ("." + kind).c_str())) return c.fail("the output name must end in ." + kind, USAGE_ERROR);
+    for (const char *o : {"dpi", "tile", "overlap"}) if (c.has(o) && !drawing) return c.fail(std::string("--") + o + " does not apply to " + kind, USAGE_ERROR);
     if ((code = outputPath(c, path))) return code;
     const bool existed = exists(path);
     if (kind == "svg") code = exportSvg(c, path);
+    else if (drawing) {
+        char dir[] = "/tmp/wallsc-XXXXXX";
+        if (!mkdtemp(dir)) return c.fail("cannot create a temporary directory", FAILURE);
+        const std::string svg = std::string(dir) + "/map.svg";
+        std::string data;
+        code = exportSvg(c, svg);
+        if (code == OK && !readDrawing(svg, data)) code = c.fail("cannot read the SVG", FAILURE);
+        unlink(svg.c_str());
+        rmdir(dir);
+        if (code == OK) code = writeDrawing(c, data, "", path);
+    }
     else if (kind == "wrl") {
         static const Bit parts[] = {{"colors", 1}, {"grid", 2}, {"elevgrid", 4}, {"lrud", 8}, {"lrudpoints", 16}, {0, 0}};
         unsigned flags = 1 + 2 + 4;
@@ -334,8 +364,11 @@ int cmdImport(Command &c)
 {
     const std::string in = absolute(c.arg(0)), out = absolute(c.arg(1));
     bool sef = endsWith(in, ".sef"), css = endsWith(in, ".mak") || endsWith(in, ".dat");
-    if (!sef && !css) return c.fail("import reads .sef, and Compass .mak or .dat files", USAGE_ERROR);
+    struct stat st;
+    const bool gps = endsWith(in, ".gpx") || (!stat(in.c_str(), &st) && S_ISCHR(st.st_mode));
+    if (!sef && !css && !gps) return c.fail("import reads .sef, Compass .mak or .dat, and .gpx files, or a Garmin GPS at a serial device such as /dev/ttyUSB0", USAGE_ERROR);
     if (!exists(in)) return c.fail("no such file: " + in, USAGE_ERROR);
+    for (const char *o : {"gps", "near", "track-break", "gps-csv"}) if (c.has(o) && !gps) return c.fail(std::string("--") + o + " is for GPS data", USAGE_ERROR);
     if (!endsWith(out, ".wpj")) return c.fail("the output must be a .wpj name", USAGE_ERROR);
     // The importers create many files next to the project and overwrite what is there: insist on an empty directory.
     const std::string dir = parentDir(out);
@@ -348,6 +381,11 @@ int cmdImport(Command &c)
         while (d && readdir(d)) n++;
         if (d) closedir(d);
         if (!d || n > 2) return c.fail(dir + " is not empty; import into a new directory", FAILURE);
+    }
+    if (gps) {
+        const int code = importGps(c, in, out);
+        if (code == OK) c.out.summary.insert(c.out.summary.begin(), {"file", quoted(out)});
+        return code;
     }
     unsigned flags = 0;
     if (c.has("keep-colons")) flags |= 1;

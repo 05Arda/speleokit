@@ -61,6 +61,11 @@ int cmdProject(Command &c);    // project.cpp editing commands
 int cmdEdit(Command &c);       // edit.cpp: survey files
 int cmdEnter(Command &c);      // edit.cpp: a notebook table
 int cmdGeo(Command &c);        // geo.cpp
+int cmdRender(Command &c);     // render.cpp: render, print
+bool isDrawing(const std::string &path);      // .pdf, .png, .eps, .emf
+bool readDrawing(const std::string &path, std::string &svg);
+int writeDrawing(Command &c, const std::string &svg, const std::string &dir, const std::string &path);
+int importGps(Command &c, const std::string &in, const std::string &wpj);   // gps.cpp
 int cmdMap(Command &c);        // map.cpp
 int cmdModel(Command &c);      // model.cpp
 #endif

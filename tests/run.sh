@@ -77,4 +77,26 @@ ok model-stl 0 'printed_size_mm' $W model n.wpj n.stl --scale 1:200
 printf 'room 1 0,0 3,3 2\n' > bad.txt; printf 'room 1 0,0 3 3 2\ncolumn 1 1,0 0.4\n' > good.txt
 ok model-bad-feature 2 'line 1' $W model n.wpj f.obj --features bad.txt
 ok model-feature 0 'features: 2' $W model n.wpj f.obj --features good.txt
+# Profile views, colors, GPS and the other drawing formats
+ok profile 0 'center_up' $W export n.wpj svg side.svg --profile --view 30 --gradient depth --adjustable
+ok profile-ref 0 'Profile: 30' cat side.svg
+ok profile-merge 0 'center_up' $W export n.wpj svg side2.svg --profile --view 30 --merge side.svg
+ok profile-merge-other 3 'w2d_Ref' $W export n.wpj svg side3.svg --profile --view 60 --merge side.svg
+ok profile-lruds 0 'center_up' $W export n.wpj svg bars.svg --profile --view 30 --layers +lruds
+ok profile-lruds-drawn 0 'w2d_Lruds' cat bars.svg
+ok gradient-date 0 'gradient_from: 2026-01-31' $W export n.wpj svg date.svg --gradient date
+ok gradient-bad 2 'depth, date or error' $W export n.wpj svg bad.svg --gradient size
+printf '<gpx xmlns="http://www.topografix.com/GPX/1/1"><wpt lat="38.5" lon="27.25"><ele>512</ele><name>CAVE</name></wpt><trk><name>T</name><trkseg><trkpt lat="38.5001" lon="27.25"><ele>510</ele><time>2026-05-01T08:00:00Z</time></trkpt><trkpt lat="38.5002" lon="27.25"><ele>511</ele><time>2026-05-01T08:00:10Z</time></trkpt></trkseg></trk></gpx>' > a.gpx
+ok gps 0 'track_points_read: 2' $W import a.gpx gps/g.wpj
+ok gps-position 0 '38.5000000  27.2500000' $W stations gps/g.wpj CAVE --latlon
+ok gps-track 0 '26-05-01:08.00.10' $W stations gps/g.wpj
+sed 's/lat="38/lat="-38/g' a.gpx > s.gpx
+ok gps-south 0 'waypoints_read: 1' $W import s.gpx south/g.wpj
+ok gps-south-position 0 '-38.5000000  27.2500000' $W stations south/g.wpj CAVE --latlon
+if command -v rsvg-convert > /dev/null; then
+  for f in pdf png eps emf; do ok map-$f 0 'size_mm' $W map n.wpj sheet.$f; done
+  ok export-pdf 0 'size_mm: 241.3x190.5' $W export n.wpj pdf side.pdf --profile
+  ok tile 0 'sheets: ' $W render n.svg tiles.pdf --tile A5
+  ok tile-png 2 'pages of a .pdf' $W render n.svg tiles.png --tile A5
+else echo "rsvg-convert is not installed: PDF, PNG, EPS and EMF not tested"; fi
 [ $fails -eq 0 ] && echo "all tests passed" || { echo "$fails failed"; exit 1; }
