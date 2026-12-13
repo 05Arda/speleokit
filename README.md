@@ -1,90 +1,91 @@
 # walls-cli
 
-A cli version of Walls Cave Survey software. The command is `wallsc`; the guide for LLM agents is [AGENTS.md](AGENTS.md) (English).
+A command line version of the [Walls](https://github.com/wallscavesurvey/walls) cave survey software. `wallsc` compiles
+the original Walls sources on Linux and runs them without a graphical interface, so that scripts and LLM agents can
+check, adjust, report, export and edit cave survey projects.
 
-## wallsc: Walls motoru, komut satırından
+The guide for LLM agents is [AGENTS.md](AGENTS.md).
 
-Özgün Walls kaynaklarını (ayrıştırıcı, sapma/datum hesabı, döngü dengeleme, veritabanı
-kütüphaneleri) **değiştirmeden** Linux'ta derler ve GUI olmadan çalıştırır.
+## Build
 
-## Derleme
-
-Gerekenler: `clang`, `make`, 32 bit kütüphaneler (Arch: `lib32-glibc lib32-gcc-libs`).
+You need `clang`, `make` and 32-bit libraries (Arch: `lib32-glibc lib32-gcc-libs`).
 
     git clone --recurse-submodules https://github.com/05Arda/walls-cli
     cd walls-cli
     make -j
+    make test
 
-Özgün kaynaklar bu depoda değildir; `walls/` submodule'ü
-[wallscavesurvey/walls](https://github.com/wallscavesurvey/walls) deposuna bağlanır. Submodule boşsa bir üst
-klasördeki Walls kaynakları kullanılır.
+The result is `build/wallsc`, a static 32-bit x86 program that runs on x86 and x86-64 Linux.
 
-Çıktı: `build/wallsc` (statik 32 bit x86; x86 ve x86-64 Linux'ta çalışır).
+The original sources are not in this repository: the submodule `walls/` points to
+[wallscavesurvey/walls](https://github.com/wallscavesurvey/walls). If the submodule is empty, the Makefile looks for the
+Walls sources in the parent directory.
 
-## Kullanım
+## Use
 
-    build/wallsc summary  "Proje.wpj" --encoding cp1254
-    build/wallsc check    "Proje.wpj"
-    build/wallsc loops    "Proje.wpj" --limit 10
-    build/wallsc stations "Proje.wpj" --json
-    build/wallsc export   "Proje.wpj" svg harita.svg
-    build/wallsc export   "Proje.wpj" shp cikti/magara
-    build/wallsc import   eski.mak yeni/proje.wpj
-    build/wallsc replace-lines "Proje.wpj" ANKET 12 "A1	A2	10.5	45	-5" --expect A1 --write
+    build/wallsc summary  "Project.wpj"
+    build/wallsc check    "Project.wpj"
+    build/wallsc loops    "Project.wpj" --limit 10
+    build/wallsc stations "Project.wpj" --json
+    build/wallsc export   "Project.wpj" svg map.svg
+    build/wallsc export   "Project.wpj" shp out/cave
+    build/wallsc import   old.mak new/project.wpj
+    build/wallsc replace-lines "Project.wpj" SURVEY 12 "A1	A2	10.5	45	-5" --expect A1 --write
 
-Değişiklik yapan komutlar `--write` verilmedikçe yalnızca önizleme gösterir; yazarken eski dosyanın tarihli
-bir `.bak` kopyasını bırakır.
+Commands that change an existing project only show a preview unless you add `--write`. When they write, they keep a
+dated `.bak` copy of each changed file.
 
-Tüm komutlar: `build/wallsc help`. LLM'ler için kılavuz: `AGENTS.md`. Hızlı sınama: `make test`.
+`build/wallsc help` lists all commands, and `build/wallsc help COMMAND` the options of one. Use `--encoding cp1254` for
+projects with Turkish text (the default is cp1252).
 
-## Ne özgün, ne yeni
+## What is original and what is new
 
-| Parça | Kaynak |
+| Part | Source |
 |---|---|
-| `.srv` ayrıştırıcı, `.wpj` belirteçleyici | `Walls32/wall-srv.cpp`, `trx_str/cfg.c` (değiştirilmeden) |
-| Sapma, datum, UTM | `wallmag.cpp`, `gpslib`, `res/igrf.bin` (değiştirilmeden) |
-| Döngü dengeleme | `Walls32/wallnet` (değiştirilmeden) |
-| Dosya/veritabanı | `dbf_file`, `trx_file`, `trx_csh` (değiştirilmeden) |
-| SVG, shapefile, VRML, SEF yazıcıları | `wallsvg`, `wallshp`, `wall-wrl.cpp`, `wallexp` (eski DLL'ler) |
-| Dışa aktarma ve raporların uygulama tarafı | `expshp.cpp`, `expwrl.cpp`, `expsef.cpp`, `seglist.cpp`, `lrudshp.cpp`, `hull2d.cpp` ve `plotlrud.cpp`, `seghier.cpp` dosyalarının çizim içermeyen bölümü |
-| SEF ve Compass içe aktarma | `wallsef`, `wallcss` (eski DLL'ler) |
-| İletiler ve rapor biçimleri | `Walls.rc` metin tablosu |
-| Pencere sınıflarının yerine geçenler, segment ağacı | `compat/review/review_shim.h`, `src/review.cpp` |
-| Proje ve anket düzenleme, coğrafi hesap komutları | `src/edit.cpp`, `src/geo.cpp` (yeni; hesaplar `wallmag.cpp`) |
-| Derleme akışı, istatistikler | `src/engine.cpp`: `compile.cpp`'nin MFC'siz aktarımı |
-| Proje ağacı | `src/project.cpp`: `Prjdoc.cpp` mantığının aktarımı |
-| Windows yerine geçen parçalar | `compat/`, `src/platform.c` |
+| `.srv` parser, `.wpj` tokenizer | `Walls32/wall-srv.cpp`, `trx_str/cfg.c` |
+| Declination, datums, UTM | `wallmag.cpp`, `gpslib`, `res/igrf.bin` |
+| Loop adjustment | `Walls32/wallnet` |
+| Files and database | `dbf_file`, `trx_file`, `trx_csh` |
+| SVG, shapefile, VRML and SEF writers | `wallsvg`, `wallshp`, `wall-wrl.cpp`, `wallexp` (DLLs in Walls) |
+| Application side of exports and reports | `expshp.cpp`, `expwrl.cpp`, `expsef.cpp`, `seglist.cpp`, `lrudshp.cpp`, `hull2d.cpp`, and the parts of `plotlrud.cpp` and `seghier.cpp` without drawing code |
+| SEF and Compass import | `wallsef`, `wallcss` (DLLs in Walls) |
+| Messages and report formats | string table of `Walls.rc` |
+| Compile sequence, statistics | `src/engine.cpp`: **port** of `compile.cpp` without MFC |
+| Project tree | `src/project.cpp`: **port** of the logic in `Prjdoc.cpp` |
+| Segment tree, replacements for window classes | `src/review.cpp`, `compat/review/review_shim.h`: **new** |
+| Project and survey editing, geographic commands | `src/edit.cpp`, `src/geo.cpp`: **new** (calculations by `wallmag.cpp`) |
+| Replacements for Windows functions | `compat/`, `src/platform.c`, `src/win32_shim.cpp`: **new** |
 
-Özgün dosyalar değiştirilmez. Derleme sırasında `build/` içindeki kopyalarda şu uyarlamalar yapılır (hepsi
-`Makefile` içinde görünür): `PASCAL` için `__stdcall`, MSVC'nin kabul ettiği birkaç tür dönüşümü, `wall-wrl.cpp`
-için standart `va_list` ve `expshp.cpp` için alan boyuna uyan önek kopyası. Sonuncusu bir hata düzeltmesidir: Walls
-8 karakterden uzun önekleri 10 baytlık alana taşırır. Benzer biçimde, VRML'de mutlak değeri 0,1'den küçük
-koordinatlar Walls'ın MSVC `_fcvt` kullanımından bağımsız olarak doğru yazılır.
+The original files are never modified. The build adapts copies of some of them in `build/`; every adaptation is visible
+in the `Makefile`:
 
-## Doğrulama (13.12.2026)
+- `PASCAL` becomes `__stdcall`, and a few type conversions that only MSVC accepts get a cast.
+- `wall-wrl.cpp` uses a standard `va_list`.
+- `expshp.cpp` shortens station prefixes to 8 characters. This fixes a bug: Walls copies longer ones into a field of
+  10 bytes and overruns it.
 
-Walls 2.2.4.0 ile karşılaştırma, Kaua North Maze (1493 ölçüm, 503 döngü):
+## Verification
 
-- `.NTP` (2666 çizim noktası) ve `.NTN` kayıtları bayt bayt aynı.
-- `.NTV` ve `.NTS` kayıtlarında yalnızca 13 alan farklı; en büyük fark 2×10⁻¹⁵ m (son bit).
-- Walls'ın ekranda gösterdiği 1076 travers istatistiği (F-oranı, UVE, float/bridge durumu) ve 42
-  ölçüm satırı aynı. Tek fark: Walls iki traverste duruma bağlantı numarası ekler (`<FLT-006>`),
-  `wallsc` yalnızca durumu yazar.
-- Süre yaklaşık 30 ms, bellek 13 MB.
+Compared with Walls 2.2.4.0 on Kaua North Maze (1493 vectors, 503 loops):
 
-Yöntem: Walls ayrı bir Wine prefix'inde ekransız (`Graphics=null`) çalıştırıldı ve derle komutu
-pencere iletisiyle gönderildi.
+- The `.NTP` (2666 plot points) and `.NTN` records are byte-identical.
+- The `.NTV` and `.NTS` records differ in 13 fields, by at most 2×10⁻¹⁵ m (the last bit).
+- The statistics of the 1076 traverses that Walls displays (F-ratio, UVE, float and bridge status) and 42 shot rows are
+  the same. The only difference: Walls adds a link number to the status of two traverses (`<FLT-006>`), `wallsc` does not.
+- It takes about 30 ms and 13 MB of memory.
 
-Dışa aktarma, Walls'ın KRMNDR için ürettiği dosyalarla karşılaştırıldı:
+Compared with files that Walls exported from the survey KRMNDR:
 
-- VRML bayt bayt aynı.
-- SVG, aynı ölçekte yalnızca tarih satırı ve ölçeğin yuvarlanmasından gelen 0,001 birimlik farklar içerir.
-- Kaua SEF olarak dışa, sonra yeniden içe aktarıldığında 1493 ölçüm ve 990 istasyon korunur (uzunluk farkı 6 mm).
-- Shapefile, SVG birleştirme ve Compass içe aktarma çalıştırıldı, ancak özgün Walls çıktısıyla karşılaştırılmadı.
+- VRML is byte-identical.
+- SVG at the same scale differs only in the date line and by 0.001 units, from rounding of the scale.
 
-## Sınırlar
+**Not compared with Walls output:** shapefiles, SEF, SVG merging, text reports, segment statistics, and SEF and Compass
+import. These run, and a SEF round trip of Kaua keeps all 1493 vectors and 990 stations (length differs by 6 mm).
 
-- Yalnızca Linux x86/x86-64. Motorda 32 bit x86 assembly ve 32 bit `long` varsayımı var; ARM ve
-  macOS için bu kısımların yeniden yazılması gerekir. Windows derlemesi denenmedi.
-- GPS'ten indirme, yazdırma, bitmap/metafile ve renk geçişleri yok. Profil görünümü SVG'ye aktarılamaz (Walls'ta da öyle).
-- Özgün depoda lisans dosyası bulunmuyor; dağıtmadan önce sahiplerine danışın.
+## Limits
+
+- Linux on x86 or x86-64 only. The engine contains 32-bit x86 assembly and assumes a 32-bit `long`; ARM and macOS
+  would need those parts rewritten. A Windows build has not been tried.
+- No GPS download, printing, bitmaps, metafiles or color gradients. Profile views cannot be exported to SVG, as in
+  Walls 2.2.4.
+- The Walls repository has no license file. Ask its owners before you distribute builds.
