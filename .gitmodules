@@ -1,0 +1,4 @@
+[submodule "walls"]
+	path = walls
+	url = https://github.com/wallscavesurvey/walls.git
+	shallow = true

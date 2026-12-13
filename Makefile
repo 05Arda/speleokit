@@ -1,0 +1,171 @@
+# Builds the original Walls engine sources (unmodified) into a command line tool.
+# Needs clang with 32-bit (multilib) support: the engine is 32-bit x86 code.
+CC      = clang
+CXX     = clang++
+# The original Walls sources: the submodule walls/, or the parent directory if this is a folder inside them.
+R       = $(if $(wildcard walls/Walls32/wall-srv.cpp),walls,..)
+B       = build
+
+# The engine uses MSVC inline assembly that addresses registers and stack freely.
+COMMON  = -m32 -O2 -fms-extensions -fasm-blocks -fomit-frame-pointer -fno-pic -fno-strict-aliasing \
+          -fno-stack-protector -I$(B)/gen -Icompat -idirafter $(B)/alias -include walls_compat.h
+# Warnings inside the old engine sources are not actionable without editing them.
+QUIET   = -w -Wno-incompatible-pointer-types -Wno-incompatible-function-pointer-types \
+          -Wno-int-conversion -Wno-implicit-function-declaration -Wno-implicit-int
+# -fcommon: MSVC merges tentative definitions shared between C files (e.g. M in wallnet).
+CFLAGS  = $(COMMON) -std=gnu89 -fcommon
+CXXFLAGS= $(COMMON) -std=gnu++14
+
+HDRS     = $(wildcard compat/*.h)
+
+ENGINE_C = $(addprefix trx_str/,cfg julian mergekey stcext trxbins trxcap trxstrcmpc trxstrcmpp trx_rev trx_str) \
+           $(basename $(patsubst $(R)/%,%,$(wildcard $(R)/dbf_file/*.c $(R)/trx_file/*.c $(R)/Walls32/wallnet/*.c))) \
+           $(addprefix trx_csh/,cshalloc csherrc dos_io) \
+           $(addprefix Walls32/gpslib/,datum dms latlong tm ups utm)
+ENGINE_CXX = Walls32/wallnet/wnetlnk Walls32/wall-srv Walls32/wallmag
+
+
+# Export and import modules. Each was a DLL, so their entry points share names: give every module its own.
+MODULES   = wall-exp wall-shp wallsvg wall-wrl wallisef wallcss utility
+MODOBJS   = $(MODULES:%=$(B)/mod/%.o)
+ZLIB      = adler32 compress crc32 deflate gzclose gzlib gzread gzwrite inffast inflate inftrees trees zutil
+EXPAT     = xmlparse xmlrole xmltok
+GEOREF    = datum dms latlong tm ups utm
+LIBOBJS   = $(ZLIB:%=$(B)/zlib/%.o) $(EXPAT:%=$(B)/expat/%.o) $(GEOREF:%=$(B)/georef/%.o)
+WIN32     = -Icompat/mfc -I$(R)/expatlib_2010-10-10 -I$(R)/zlib-1.2.8 -DXML_STATIC -include windows.h
+
+# Export and report code of the application itself. It is written against MFC views; compat/review/review_shim.h
+# replaces those, so every application header these files include is an empty stub in $(B)/review.
+REVIEW    = expshp expwrl expsef lrudshp hull2d plotlrud seglist ntfile seghier
+REVOBJS   = $(REVIEW:%=$(B)/review/%.o)
+STUBS     = stdafx walls prjdoc prjview segview plotview compview compile expavdlg svgadv ExpSvgDlg SvgProc magdlg \
+            expsefd statdlg filebuf listdlg dragdrop
+REVFLAGS  = -fms-compatibility -fms-compatibility-version=19 -fgnuc-version=4.2.1 $(COMMON) -Icompat/mfc -Icompat/review \
+            -include windows.h -include review_shim.h
+
+OBJS = $(ENGINE_C:%=$(B)/c/%.o) $(ENGINE_CXX:%=$(B)/cxx/%.o) $(B)/platform.o $(B)/win32_shim.o $(B)/model_data.o \
+       $(MODOBJS) $(LIBOBJS) $(REVOBJS)
+
+APP = $(addprefix $(B)/app/,project.o engine.o main.o review.o output.o export.o edit.o geo.o)
+
+$(B)/wallsc: $(APP) $(OBJS)
+	$(CXX) -m32 -static -o $@ $(APP) $(OBJS)
+
+$(B)/mod/wall-exp.o: SRC = $(R)/Walls32/wallexp/wall-exp.cpp
+$(B)/mod/wall-shp.o: SRC = $(R)/Walls32/wallshp/wall-shp.cpp
+$(B)/mod/wallsvg.o:  SRC = $(R)/Walls32/wallsvg/wallsvg.cpp
+$(B)/mod/wall-wrl.o: SRC = $(R)/Walls32/wall-wrl.cpp
+$(B)/mod/wallisef.o: SRC = $(R)/Walls32/wallsef/wallisef.cpp
+$(B)/mod/wallcss.o:  SRC = $(R)/Walls32/wallcss/wallcss.cpp
+$(B)/mod/utility.o:  SRC = $(R)/Walls32/wallcss/utility.cpp
+$(B)/mod/wall-exp.o: MODNAME = sefexp
+$(B)/mod/wall-shp.o: MODNAME = shp
+$(B)/mod/wallsvg.o:  MODNAME = svg
+$(B)/mod/wall-wrl.o: MODNAME = wrl
+$(B)/mod/wallisef.o: MODNAME = sefimp
+$(B)/mod/wallcss.o:  MODNAME = css
+$(B)/mod/utility.o:  MODNAME = util
+# Compiled from a copy next to which no MFC stdafx.h exists. FIX only adds casts: MSVC converts string
+# literals to char* and void* where the C++ standard does not. wall-wrl.cpp also needs a standard va_list.
+$(B)/mod/%.o: FIX = -e ''
+# wall-exp.cpp has its own variant of the wall-srv.cpp parser: hide everything but its entry point.
+$(B)/mod/wall-exp.o: LOCALIZE = objcopy --keep-global-symbol=sefexp_Export $@
+$(B)/mod/wallisef.o: FIX = -e 's/bookname : "PROJECT"/bookname : (char *)"PROJECT"/' \
+  -e 's/dirnest ? "8" : "3"/(char *)(dirnest ? "8" : "3")/' -e 's/cfg_argv\[1\] : "";/cfg_argv[1] : (char *)"";/'
+$(B)/mod/wall-wrl.o: FIX = -e 's/LPSTR marker = .*;/va_list marker; va_start(marker, format);/'
+# Walls unloads wallsvg.dll after each use; its variables get their own sections so that they can be reset.
+$(B)/mod/wallsvg.o: FIX = -e '1i\#pragma clang section bss="svgbss" data="svgdata"' -e 's/SHP_STATUSMSG, "")/SHP_STATUSMSG, (LPVOID)"")/'
+# As in the release build of Walls, ASSERT does nothing in the code that came from the application and its DLLs.
+$(MODOBJS) $(REVOBJS): COMMON += -DNDEBUG
+$(MODOBJS): $(B)/alias/.stamp $(B)/gen/trx_type.h $(wildcard compat/*.h compat/mfc/*.h)
+	@mkdir -p $(@D) $(B)/gen
+	sed $(FIX) $(SRC) > $(B)/gen/$(notdir $(SRC))
+	$(CXX) $(WIN32) -fms-compatibility -fms-compatibility-version=19 -fgnuc-version=4.2.1 $(COMMON) -std=gnu++98 $(QUIET) $(if $(filter css util,$(MODNAME)),-DWALLS_MODULE_UTILITY -I$(R)/Walls32/wallcss) \
+	  -I$(dir $(SRC)) -DExport=$(MODNAME)_Export -DErrMsg=$(MODNAME)_ErrMsg -DImport=$(MODNAME)_Import \
+	  -c $(B)/gen/$(notdir $(SRC)) -o $@
+	$(LOCALIZE)
+
+# Only a part of two files is free of drawing code.
+$(B)/review/plotlrud.o: CUT = /^static apfcn_v PlotFan/,$$d
+$(B)/review/seghier.o:  CUT = /^void CSegListNode::InitHorzExtent/,$$d
+$(B)/review/seghier.o:  CUT += ; s/pNode->Title() : ""/pNode->Title() : (char *)""/
+# Walls copies prefixes of up to 26 characters into fields of 10: use a version that keeps to the field.
+$(B)/review/expshp.o:   CUT = s/CSegView::GetPrefix(/getShortPrefix(/; s/pData = EXP_/pData = (LPVOID)EXP_/
+$(B)/review/%.o: $(R)/Walls32/%.cpp $(B)/alias/.stamp $(B)/gen/trx_type.h $(wildcard compat/*.h compat/mfc/*.h compat/review/*.h)
+	@mkdir -p $(@D)
+	@for h in $(STUBS); do : > $(@D)/$$h.h; done
+	sed '$(CUT)' $< > $(@D)/$*.cpp
+	$(CXX) $(REVFLAGS) -std=gnu++98 $(QUIET) -c $(@D)/$*.cpp -o $@
+
+$(B)/app/review.o: src/review.cpp src/review.h src/app.h $(B)/gen/strings.inc $(B)/alias/.stamp $(B)/gen/trx_type.h \
+                   $(wildcard compat/*.h compat/mfc/*.h compat/review/*.h)
+	@mkdir -p $(@D)
+	$(CXX) $(REVFLAGS) -std=gnu++14 -w -c $< -o $@
+
+# Messages and report formats: the string table of the Walls resource file.
+$(B)/gen/strings.inc: $(R)/Walls32/Walls.rc $(R)/Walls32/resource.h src/strings.awk
+	@mkdir -p $(@D)
+	tr -d '\r' < $(R)/Walls32/resource.h | cat - $(R)/Walls32/Walls.rc | tr -d '\r' | awk -f src/strings.awk > $@
+
+$(B)/zlib/%.o: $(R)/zlib-1.2.8/%.c
+	@mkdir -p $(@D)
+	$(CC) -m32 -O2 -fno-pic -w -DHAVE_UNISTD_H -D_LARGEFILE64_SOURCE=1 -c $< -o $@
+
+$(B)/expat/%.o: $(R)/expatlib_2010-10-10/%.c
+	@mkdir -p $(@D)
+	$(CC) -m32 -O2 -fno-pic -w -std=gnu89 -DXML_STATIC -DHAVE_MEMMOVE -DXML_NS -DXML_DTD -Icompat/expat -DXML_CONTEXT_BYTES=1024 -DVERSION='"expat_2.0.1"' -DBYTEORDER=1234 -c $< -o $@
+
+$(B)/georef/%.o: $(R)/libgeoref/%.cpp $(B)/alias/.stamp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(QUIET) -c $< -o $@
+
+$(B)/win32_shim.o: src/win32_shim.cpp $(wildcard compat/*.h)
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -Wall -c $< -o $@
+
+$(B)/app/%.o: src/%.cpp src/app.h src/output.h src/help.h src/review.h $(B)/alias/.stamp $(B)/gen/trx_type.h $(HDRS)
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -Wno-writable-strings -c $< -o $@
+
+# On Windows PASCAL is __stdcall, and the inline assembly relies on it (callbacks pop their own
+# arguments). The header's non-MSVC branch leaves it empty, so build a corrected copy of it.
+$(B)/gen/trx_type.h: $(R)/inc/trx_type.h
+	@mkdir -p $(@D)
+	sed 's/^#define pascal[[:space:]]*$$/#define pascal __attribute__((stdcall))/' $< > $@
+
+# Lower-case aliases for headers, because the sources were written on a case-insensitive filesystem.
+# Never write through these links: they point at the original files.
+$(B)/alias/.stamp:
+	@mkdir -p $(B)/alias
+	@for f in $(R)/inc/*.h $(R)/trx_file/*.h $(R)/dbf_file/*.h $(R)/Walls32/*.h $(R)/Walls32/wallnet/*.h $(R)/Walls32/gpslib/*.h; do \
+	  n=$$(basename "$$f" | tr A-Z a-z); [ "$$n" = stdafx.h ] || ln -sfn "$$(realpath "$$f")" "$(B)/alias/$$n"; done
+	@touch $@
+
+$(B)/c/%.o: $(R)/%.c $(B)/alias/.stamp $(B)/gen/trx_type.h $(HDRS)
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(QUIET) -c $< -o $@
+
+# The database files can have Windows separators in their names.
+$(B)/c/trx_csh/dos_io.o: CFLAGS += -Dopen=walls_open -Dremove=walls_remove
+
+$(B)/cxx/%.o: $(R)/%.cpp $(B)/alias/.stamp $(B)/gen/trx_type.h $(HDRS)
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(QUIET) -c $< -o $@
+
+# wallmag.cpp includes "stdafx.h": compile it through a link so compat/stdafx.h is found, not the MFC one.
+$(B)/cxx/Walls32/wallmag.o: $(R)/Walls32/wallmag.cpp $(B)/alias/.stamp $(B)/gen/trx_type.h $(HDRS)
+	@mkdir -p $(@D) $(B)/link
+	ln -sfn $(abspath $<) $(B)/link/wallmag.cpp
+	$(CXX) $(CXXFLAGS) $(QUIET) -c $(B)/link/wallmag.cpp -o $@
+
+$(B)/platform.o: src/platform.c
+	@mkdir -p $(@D)
+	$(CC) -m32 -O2 -fno-pic -Wall -c $< -o $@
+
+$(B)/model_data.o: src/model_data.S $(R)/Walls32/res/igrf.bin $(R)/Walls32/wallsvg/res/wallsvg.xml
+	@mkdir -p $(@D)
+	$(CC) -m32 -I$(R) -c $< -o $@
+
+test: $(B)/wallsc
+	tests/run.sh $(B)/wallsc
+.PHONY: test
