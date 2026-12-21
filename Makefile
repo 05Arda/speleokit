@@ -46,10 +46,10 @@ REVFLAGS  = -fms-compatibility -fms-compatibility-version=19 -fgnuc-version=4.2.
 OBJS = $(ENGINE_C:%=$(B)/c/%.o) $(ENGINE_CXX:%=$(B)/cxx/%.o) $(B)/platform.o $(B)/win32_shim.o $(B)/model_data.o \
        $(MODOBJS) $(LIBOBJS) $(REVOBJS) $(B)/gps/gps.o
 
-APP = $(addprefix $(B)/app/,project.o engine.o main.o review.o output.o export.o edit.o geo.o shape.o map.o model.o render.o gps.o)
+APP = $(addprefix $(B)/app/,project.o engine.o main.o review.o output.o export.o edit.o geo.o shape.o natural.o survex.o map.o model.o render.o gps.o)
 
 $(B)/wallsc: $(APP) $(OBJS)
-	$(CXX) -m32 -static -o $@ $(APP) $(OBJS)
+	$(CXX) -m32 -static -pthread -o $@ $(APP) $(OBJS)
 
 $(B)/mod/wall-exp.o: SRC = $(R)/Walls32/wallexp/wall-exp.cpp
 $(B)/mod/wall-shp.o: SRC = $(R)/Walls32/wallshp/wall-shp.cpp
@@ -119,6 +119,11 @@ $(B)/gen/strings.inc: $(R)/Walls32/Walls.rc $(R)/Walls32/resource.h src/strings.
 	@mkdir -p $(@D)
 	tr -d '\r' < $(R)/Walls32/resource.h | cat - $(R)/Walls32/Walls.rc | tr -d '\r' | awk -f src/strings.awk > $@
 
+$(B)/gen/viewer.inc: src/viewer.html
+	@mkdir -p $(@D)
+	(printf 'R"~~~('; cat $<; printf ')~~~"\n') > $@
+$(B)/app/model.o: $(B)/gen/viewer.inc
+
 # The GPS download: one object in which only the entry point is visible. Changes: no signal handlers; % in project names;
 # tracks were dated a day early; southern hemisphere: northings count from -10000 km and the zone is negative, as elsewhere in Walls.
 $(B)/gps/gps.o: $(addprefix $(R)/Walls32/wallgps/,wallgps.c garmin.c gpsutil.c gps.h) src/gps_port.c src/gps_port.h Makefile $(wildcard compat/gps/*.h) $(B)/alias/.stamp $(B)/gen/trx_type.h
@@ -152,7 +157,7 @@ $(B)/win32_shim.o: src/win32_shim.cpp $(wildcard compat/*.h)
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Wall -c $< -o $@
 
-$(B)/app/%.o: src/%.cpp src/app.h src/output.h src/help.h src/review.h src/shape.h src/gps_port.h $(B)/alias/.stamp $(B)/gen/trx_type.h $(HDRS)
+$(B)/app/%.o: src/%.cpp src/app.h src/output.h src/help.h src/review.h src/shape.h src/natural.h src/gps_port.h $(B)/alias/.stamp $(B)/gen/trx_type.h $(HDRS)
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Wno-writable-strings -c $< -o $@
 

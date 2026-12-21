@@ -37,7 +37,8 @@ Walls sources in the parent directory.
     build/wallsc enter    "Project.wpj" PAGE1 page1.csv --units cm --write
     build/wallsc map      "Project.wpj" sheet.svg --scale 1:200 --sketch sketch.txt
     build/wallsc render   sheet.svg sheet.pdf --tile A4
-    build/wallsc model    "Project.wpj" cave.glb
+    build/wallsc model    "Project.wpj" cave.html --natural
+    build/wallsc model    survex.3d cave.html
     build/wallsc import   old.mak new/project.wpj
     build/wallsc import   track.gpx surface/project.wpj
     build/wallsc replace-lines "Project.wpj" SURVEY 12 "A1	A2	10.5	45	-5" --expect A1 --write
@@ -64,7 +65,7 @@ projects with Turkish text (the default is cp1252).
 | Project tree | `src/project.cpp`: **port** of the logic in `Prjdoc.cpp` |
 | Segment tree, replacements for window classes | `src/review.cpp`, `compat/review/review_shim.h`: **new** |
 | Project and survey editing, geographic commands | `src/edit.cpp`, `src/geo.cpp`: **new** (calculations by `wallmag.cpp`) |
-| Notebook tables, map sheet, 3D model | `enter` in `src/edit.cpp`, `src/map.cpp`, `src/model.cpp`, `src/shape.cpp`: **new**; they use the stations and LRUDs that the engine computed |
+| Notebook tables, map sheet, 3D model | `enter` in `src/edit.cpp`, `src/map.cpp`, `src/model.cpp`, `src/shape.cpp`, `src/natural.cpp`, `src/survex.cpp`, `src/viewer.html`: **new**; they use the stations and LRUDs that the engine computed |
 | Colors by depth, date and F-ratio | `Gradient.cpp`; its setup in `src/review.cpp` follows `compile.cpp` and `graphics.cpp` |
 | GPS data to a project, Garmin download | `wallgps.c`, `garmin.c`, `gpsutil.c`; serial port and GPX reader in `src/gps_port.c`, `src/gps.cpp`: **new** |
 | PDF, PNG, EPS, EMF, tiled sheets, printing | `src/render.cpp`: **new**; `rsvg-convert` interprets the SVG |
@@ -112,6 +113,9 @@ import. These run, and a SEF round trip of Kaua keeps all 1493 vectors and 990 s
 not compared with a Walls screen; reading colors that Walls saved in an `.NTAC` file was not tried with a real one), the GPS download (with a
 simulated Garmin receiver, not a real one), EMF (opened in LibreOffice), and printing (with a stand-in for `lp`, not on a printer).
 
+`model --natural` is an illustration: curved walls, level floors, chambers drawn from wall shots, uneven rock and formations. It keeps to the measured
+points (the output counts how many the wall goes through and misses), everything else is invented, and the page and the `.glb` say so.
+
 The map sheet and the 3D model have no counterpart in Walls. Their walls pass through the measured LRUD points; between stations they are
 interpolated. The `.glb` was opened in Blender 5.3; the sheet has not been opened in Affinity yet.
 
@@ -119,6 +123,7 @@ interpolated. The `.glb` was opened in Blender 5.3; the sheet has not been opene
 
 - Linux on x86 or x86-64 only. The engine contains 32-bit x86 assembly and assumes a 32-bit `long`; ARM and macOS
   would need those parts rewritten. A Windows build has not been tried.
+- `model` reads `.3d` files of Survex in format 8 (Survex 1.2.7 and later). Many programs write them without passage dimensions; then there is only a line.
 - EMF has no transparency and no pictures: transparent parts become opaque, a sketch photo is left out.
 - The GPS download speaks the serial Garmin protocol only. Newer receivers give their `.gpx` files as a USB drive.
 - In a profile, passages are shown by their up and down measurements (`--layers +lruds`), not as an outline. `map` draws outlines.

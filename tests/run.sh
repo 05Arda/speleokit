@@ -99,4 +99,31 @@ if command -v rsvg-convert > /dev/null; then
   ok tile 0 'sheets: ' $W render n.svg tiles.pdf --tile A5
   ok tile-png 2 'pages of a .pdf' $W render n.svg tiles.png --tile A5
 else echo "rsvg-convert is not installed: PDF, PNG, EPS and EMF not tested"; fi
+# Models that look like rock, the page for the browser, and Survex files
+printf 'From,To,Distance,Clino,Compass,L,R,U,D,Note\nR1,R2,8,0,90,2,2,3,1,\nR2,ws,9,0,0,,,,,\nR2,ws,7,0,60,,,,,\nR2,ws,8,10,130,,,,,\nR2,ws,6,0,200,,,,,\n' > room.csv
+ok room-new 0 'room.wpj' $W new room.wpj 'Room </script> & Co'
+ok room-enter 0 '' $W enter room.wpj ROOM room.csv --units m --write
+ok natural 0 'points_missed: 0' $W model room.wpj room.html --cell 0.2 --natural
+ok natural-chamber 0 'chambers_from_wall_shots: 1' $W model room.wpj room.html --cell 0.2 --natural --formations none --force
+ok natural-says-so 0 '"natural":true' cat room.html
+ok page-is-whole 1 '0' grep -cE 'src=|https?://' room.html
+ok page-title 0 '\u003c/script>' cat room.html
+ok natural-closed 0 'closed_surface: true' $W model room.wpj room.stl --natural --formations many --cell 0.2 --scale 1:100
+$W model room.wpj a.glb --natural --cell 0.25 --seed 5 > /dev/null 2>&1; $W model room.wpj b.glb --natural --cell 0.25 --seed 5 > /dev/null 2>&1; $W model room.wpj c.glb --natural --cell 0.25 --seed 6 > /dev/null 2>&1
+ok natural-same-seed 0 'same' sh -c 'cmp a.glb b.glb && echo same'
+ok natural-other-seed 1 'differ' cmp a.glb c.glb
+ok natural-needed 2 'needs --natural' $W model room.wpj x.glb --formations many
+xyz() { printf "\\$(printf %03o $(($1 & 255)))\\$(printf %03o $(($1 >> 8)))\\000\\000"; }
+at() { xyz $1; xyz $2; xyz $3; }
+{ printf 'Survex 3D Image File\nv8\nTEST CAVE\n@0\n\000\000\017'; at 0 0 0; printf '\140'; at 1000 0 100; printf '\140'; at 1000 800 100
+  printf '\200\001A'; at 0 0 0; printf '\200\021B'; at 1000 0 100; printf '\200\021C'; at 1000 800 100; } > line.3d
+{ cat line.3d; for s in '\060\021A' '\060\021B' '\061\021C'; do printf "$s"; printf '\226\000\226\000\310\000\144\000'; done; printf '\000'; } > lrud.3d
+printf '\000' >> line.3d
+ok survex 0 'measured_wall_points: 12' $W model lrud.3d lrud.glb
+ok survex-line 0 'only the survey line' $W model line.3d line.html
+ok survex-no-walls 3 'no passage to model' $W model line.3d line.stl
+head -c 90 line.3d > cut.3d
+ok survex-cut 0 'cut short' $W model cut.3d cut.html
+cp room.csv other.3d
+ok survex-other 3 'not a Survex' $W model other.3d x.html
 [ $fails -eq 0 ] && echo "all tests passed" || { echo "$fails failed"; exit 1; }

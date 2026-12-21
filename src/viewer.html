@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>%TITLE%</title>
+<style>
+:root{--page:#e9e8e4;--card:#fbfaf8;--ink:#26241f;--soft:#625e55;--line:#d3d0c8;--accent:#2f6b5a;--on:#dfe9e4}
+@media (prefers-color-scheme:dark){:root{--page:#1b1c1d;--card:#292a2b;--ink:#eceae5;--soft:#aaa69c;--line:#3f4041;--accent:#8cc4b1;--on:#34433e}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--page);color:var(--ink);font:15px/1.35 system-ui,sans-serif}
+body.inside{--page:#0b0b0b;--card:#292a2b;--ink:#eceae5;--soft:#aaa69c;--line:#3f4041;--accent:#8cc4b1;--on:#34433e}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:grab;outline:none}
+canvas:active{cursor:grabbing}
+header{position:fixed;left:16px;top:14px;right:90px;pointer-events:none}
+h1{font-size:18px;font-weight:600;margin:0}
+header p{margin:2px 0 0;color:var(--soft);font-size:13px;max-width:44em}
+body.inside header{text-shadow:0 0 4px #000,0 0 4px #000,0 0 2px #000}
+body.inside header p{color:var(--ink)}
+body.inside #north{filter:drop-shadow(0 0 2px #000)}
+#names{position:fixed;inset:0;pointer-events:none;overflow:hidden}
+#names button{position:absolute;left:0;top:0;transform-origin:0 50%;border:0;background:none;color:var(--ink);font:600 12px/1 system-ui,sans-serif;padding:8px 6px;cursor:pointer;pointer-events:auto;white-space:nowrap;text-shadow:0 0 3px var(--page),0 0 3px var(--page),0 0 3px var(--page)}
+#names button:hover,#names button:focus-visible{color:var(--accent);text-decoration:underline}
+#bar{position:fixed;left:0;right:0;bottom:16px;margin:auto;width:fit-content;display:flex;flex-wrap:wrap;justify-content:center;gap:4px;padding:6px;border-radius:14px;background:var(--card);box-shadow:0 1px 6px #0003;max-width:calc(100vw - 24px)}
+#bar button{min-height:44px;padding:0 14px;border:0;border-radius:9px;background:none;color:var(--ink);font:inherit;cursor:pointer}
+#bar button:hover{background:var(--on)}
+#bar button[aria-pressed=true]{background:var(--on);color:var(--accent);font-weight:600}
+#bar button::after{content:attr(data-t);display:block;height:0;overflow:hidden;visibility:hidden;font-weight:600}
+#bar label{display:flex;align-items:center;gap:8px;padding:0 12px;min-height:44px}
+input[type=range]{width:120px;accent-color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#north{position:fixed;right:16px;top:14px;width:56px;height:56px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<canvas id="c" tabindex="0"></canvas>
+<div id="names"></div>
+<header><h1 id="title"></h1><p id="about"></p></header>
+<svg id="north" viewBox="-28 -28 56 56" role="img"><g id="needle"><path d="M0-18 6 4 0 0-6 4Z" fill="currentColor"/></g><text id="n" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="600" fill="currentColor">N</text></svg>
+<div id="bar"></div>
+<script id="data" type="application/json">%DATA%</script>
+<script>
+'use strict';
+const D = JSON.parse(document.getElementById('data').textContent), $ = id => document.getElementById(id);
+const tr = (D.lang || navigator.language || 'en').slice(0, 2) === 'tr';
+const T = tr ? {open: 'Kesit', forms: 'Oluşumlar', line: 'Ölçüm hattı', names: 'İstasyonlar', height: 'Yükseklik rengi', cut: 'Üstten kes', reset: 'Tümünü göster', leave: 'Dışarı çık',
+    m: 'm ölçüm', st: 'istasyon', hint: 'İçeri girmek için bir istasyona tıkla. Döndürmek için sürükle.', inside: 'Bakmak için sürükle, ilerlemek için kaydır ya da bir istasyona tıkla.',
+    est: 'Duvarlar ölçümlerden tahmin edildi.', nat: 'Ölçüm noktaları arasındaki duvarlar ve oluşumlar temsilidir, ölçülmedi.', bare: 'Galeri ölçüsü yok, yalnızca ölçüm hattı var.', gl: 'Bu tarayıcı WebGL 2 desteklemiyor.'}
+  : {open: 'Cutaway', forms: 'Formations', line: 'Survey line', names: 'Stations', height: 'Colour by height', cut: 'Slice from the top', reset: 'Show all', leave: 'Leave the cave',
+    m: 'm surveyed', st: 'stations', hint: 'Click a station to go inside. Drag to turn.', inside: 'Drag to look around, scroll to move, or click a station.',
+    est: 'The walls are estimated from the measurements.', nat: 'Walls between measured points and formations are an illustration, not measured.', bare: 'No passage dimensions, only the survey line.', gl: 'This browser does not support WebGL 2.'};
+document.documentElement.lang = tr ? 'tr' : 'en';
+$('title').textContent = D.title;
+
+const canvas = $('c'), gl = canvas.getContext('webgl2', {antialias: true, alpha: true, premultipliedAlpha: false});
+if (!gl) { $('about').textContent = T.gl; throw new Error(T.gl); }
+const bytes = s => { const b = atob(s), a = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return a.buffer; };
+const lo = D.lo, hi = D.hi, size = hi.map((v, i) => Math.max(v - lo[i], .01)), mid = hi.map((v, i) => (v + lo[i]) / 2), radius = Math.max(1, Math.hypot(...size) / 2);
+
+const program = (v, f) => {
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, '#version 300 es\nprecision highp float;\n' + src); gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+        gl.attachShader(p, s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const u = {};
+    for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); }
+    return {p, u};
+};
+const rock = program(`
+layout(location=0) in vec3 p; layout(location=1) in vec3 n; layout(location=2) in vec3 c;
+uniform mat4 m; uniform vec3 lo, size; out vec3 w, wn, col;
+void main(){ w = lo + p * size; wn = n; col = c; gl_Position = m * vec4(w, 1.); }`, `
+in vec3 w, wn, col; uniform vec3 eye, lo, size; uniform float cut, wet, reach; uniform bool inside, ramp, bumpy; out vec4 o;
+float h(vec3 p){ p = fract(p * .3183 + .1); p *= 17.; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float noise(vec3 x){ vec3 i = floor(x), f = fract(x); f = f * f * (3. - 2. * f);
+  return mix(mix(mix(h(i), h(i + vec3(1,0,0)), f.x), mix(h(i + vec3(0,1,0)), h(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(h(i + vec3(0,0,1)), h(i + vec3(1,0,1)), f.x), mix(h(i + vec3(0,1,1)), h(i + vec3(1,1,1)), f.x), f.y), f.z); }
+vec3 hue(float t){ vec3 a[5] = vec3[5](vec3(.13,.22,.45), vec3(.15,.45,.60), vec3(.40,.65,.50), vec3(.85,.72,.42), vec3(.80,.45,.28));
+  t = clamp(t, 0., 1.) * 4.; int i = min(3, int(t)); return mix(a[i], a[i + 1], t - float(i)); }
+void main(){
+  if (w.z > cut) discard;
+  vec3 to = eye - w; float d = length(to); to /= d;
+  vec3 n = normalize(wn); if (dot(n, to) < 0.) n = -n;
+  float far = smoothstep(reach, reach * .3, d);
+  if (bumpy) { vec3 q = w * 7. + 100.; float a = noise(q) + .5 * noise(q * 2.7), e = .06;
+    vec3 g = vec3(noise(q + vec3(e*7.,0,0)) - noise(q - vec3(e*7.,0,0)), noise(q + vec3(0,e*7.,0)) - noise(q - vec3(0,e*7.,0)), noise(q + vec3(0,0,e*7.)) - noise(q - vec3(0,0,e*7.)));
+    g -= n * dot(g, n); n = normalize(n - .55 * far * g); }
+  vec3 k = pow(ramp ? hue((w.z - lo.z) / size.z) : col, vec3(2.2));
+  if (bumpy) k *= mix(1., .82 + .36 * noise(w * 11. + 50.), far);
+  float shine = wet * pow(max(dot(reflect(-to, n), to), 0.), 24.);
+  vec3 c;
+  if (inside) { float fall = 1. / (1. + .035 * d * d); c = k * (.05 + 2.1 * fall * max(dot(n, to), 0.)) + shine * .5 * fall; }
+  else { vec3 l = normalize(vec3(-.45, -.35, .82)); c = k * (.34 + .16 * n.z + .55 * max(dot(n, l), 0.) + .42 * max(dot(n, to), 0.)) + shine * .15; }
+  c = c / (1. + .18 * c);
+  o = vec4(pow(c, vec3(1. / 2.2)), 1.);
+}`);
+const wire = program(`
+layout(location=0) in vec3 a; layout(location=1) in vec3 b; uniform mat4 m; uniform vec2 screen; uniform float width; out float z;
+void main(){ vec2 k = vec2(gl_VertexID & 1, gl_VertexID >> 1); vec4 p = m * vec4(a, 1.), q = m * vec4(b, 1.); const float near = .02;
+  if (p.w < near && q.w < near) { gl_Position = vec4(2., 2., 2., 1.); return; }
+  if (p.w < near) p = mix(q, p, (q.w - near) / (q.w - p.w)); else if (q.w < near) q = mix(p, q, (p.w - near) / (p.w - q.w));
+  vec2 d = normalize((q.xy / q.w - p.xy / p.w) * screen + 1e-6), s = vec2(-d.y, d.x) * (k.y * 2. - 1.) * width / screen;
+  vec4 r = k.x < .5 ? p : q; r.xy += s * r.w; z = mix(a.z, b.z, k.x); gl_Position = r; }`, `
+in float z; uniform vec4 color; uniform float cut; out vec4 o; void main(){ if (z > cut) discard; o = color; }`);
+
+const buffer = (type, data) => { const b = gl.createBuffer(); gl.bindBuffer(type, b); gl.bufferData(type, data, gl.STATIC_DRAW); return b; };
+const attr = (i, data, type, norm) => { buffer(gl.ARRAY_BUFFER, data); gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, type, norm, 0, 0); };
+const meshes = D.meshes.map(m => {
+    const v = gl.createVertexArray(); gl.bindVertexArray(v);
+    attr(0, bytes(m.p), gl.UNSIGNED_SHORT, true); attr(1, bytes(m.n), gl.BYTE, true); attr(2, bytes(m.c), gl.UNSIGNED_BYTE, true);
+    const i = new Uint32Array(bytes(m.i)); buffer(gl.ELEMENT_ARRAY_BUFFER, i);
+    gl.bindVertexArray(null);
+    m.p = m.n = m.c = m.i = null;
+    return {v, count: i.length, calcite: m.calcite};
+});
+const wires = a => {
+    const v = gl.createVertexArray(); gl.bindVertexArray(v); const b = buffer(gl.ARRAY_BUFFER, new Float32Array(a));
+    for (const i of [0, 1]) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 24, 12 * i); gl.vertexAttribDivisor(i, 1); }
+    gl.bindVertexArray(null);
+    return {v, b, count: a.length / 6};
+};
+const lines = wires(D.lines), splays = wires(D.splays), natural = D.natural;
+
+// The camera: outside it circles a point, inside it stands somewhere.
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const show = {open: meshes.length > 0, forms: true, line: true, names: true, height: false};
+let cut = 1, cam, going = null, wanted = false;
+const across = (() => {   // the way the cave runs lies across the screen
+    let e = 0, n = 0, en = 0;
+    for (let i = 0; i < D.lines.length; i += 3) { const x = D.lines[i] - mid[0], y = D.lines[i + 1] - mid[1]; e += x * x; n += y * y; en += x * y; }
+    return -.5 * Math.atan2(2 * en, e - n);
+})();
+const all = () => ({in: false, at: [...mid], yaw: across, pitch: .7, dist: radius * 2.5});
+cam = all();
+const draw = () => { if (!wanted) { wanted = true; requestAnimationFrame(frame); } };
+const dir = c => [Math.sin(c.yaw) * Math.cos(c.pitch), Math.cos(c.yaw) * Math.cos(c.pitch), Math.sin(c.pitch)];
+const eyeOf = c => { if (c.in) return c.at; const d = dir(c); return c.at.map((v, i) => v + (i < 2 ? -d[i] : d[i]) * c.dist); };
+const lookOf = c => { const d = dir(c); return c.in ? d : [d[0], d[1], -d[2]]; };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const unit = a => { const l = Math.hypot(...a) || 1; return a.map(v => v / l); };
+let M, eye, W, H;
+const matrix = () => {
+    eye = eyeOf(cam);
+    const f = lookOf(cam), r = unit([Math.cos(cam.yaw), -Math.sin(cam.yaw), 0]), u = cross(r, f), wide = cam.in ? 72 : 38;
+    const t = 1 / Math.tan(wide * Math.PI / 360) * (W < H ? W / H : 1), near = cam.in ? .03 : Math.max(.05, cam.dist - radius * 2.2), far = (cam.in ? 0 : cam.dist) + radius * 4;
+    const a = (far + near) / (near - far), b = 2 * far * near / (near - far), sx = t * H / W;
+    const row = (v, s) => [v[0] * s, v[1] * s, v[2] * s, -dot(v, eye) * s], X = row(r, sx), Y = row(u, t), Z = row(f, 1);
+    M = new Float32Array(16);
+    for (let i = 0; i < 4; i++) { M[4 * i] = X[i]; M[4 * i + 1] = Y[i]; M[4 * i + 2] = -a * Z[i] + (i === 3 ? b : 0); M[4 * i + 3] = Z[i]; }
+};
+const project = p => { const q = [0, 1, 2, 3].map(i => M[i] * p[0] + M[4 + i] * p[1] + M[8 + i] * p[2] + M[12 + i]); return [(q[0] / q[3] + 1) / 2 * W, (1 - q[1] / q[3]) / 2 * H, q[3]]; };
+const css = v => getComputedStyle(document.body).getPropertyValue(v).trim();
+const color = v => { const x = parseInt(v.slice(1), 16); return [x >> 16 & 255, x >> 8 & 255, x & 255].map(k => k / 255); };
+
+function frame(now) {
+    wanted = false;
+    if (going) {
+        const t = Math.min(1, (now - going.start) / going.time), s = t * t * (3 - 2 * t);
+        for (const k of ['yaw', 'pitch', 'dist']) cam[k] = going.from[k] + (going.to[k] - going.from[k]) * s;
+        cam.at = going.from.at.map((v, i) => v + (going.to.at[i] - v) * s);
+        if (t === 1) going = null; else draw();
+    }
+    const scale = Math.min(devicePixelRatio || 1, 2);
+    W = canvas.clientWidth; H = canvas.clientHeight;
+    if (canvas.width !== Math.round(W * scale) || canvas.height !== Math.round(H * scale)) { canvas.width = Math.round(W * scale); canvas.height = Math.round(H * scale); }
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clearColor(...color(css('--page')), 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    matrix();
+    const top = cam.in || cut === 1 ? 1e9 : lo[2] + size[2] * cut;
+    gl.enable(gl.DEPTH_TEST);
+    gl.useProgram(rock.p);
+    const u = rock.u;
+    gl.uniformMatrix4fv(u.m, false, M); gl.uniform3fv(u.lo, lo); gl.uniform3fv(u.size, size); gl.uniform3fv(u.eye, eye); gl.uniform1f(u.cut, top);
+    gl.uniform1i(u.inside, cam.in); gl.uniform1i(u.ramp, show.height); gl.uniform1i(u.bumpy, natural); gl.uniform1f(u.reach, cam.in ? 14 : 60);
+    for (const m of meshes) {
+        if (m.calcite && !show.forms) continue;
+        // In the cutaway the near wall is left out: only what faces away from the eye is drawn.
+        if (!m.calcite && show.open && !cam.in) { gl.enable(gl.CULL_FACE); gl.cullFace(gl.FRONT); } else gl.disable(gl.CULL_FACE);
+        gl.uniform1f(u.wet, natural ? (m.calcite ? .5 : .12) : 0);
+        gl.bindVertexArray(m.v);
+        gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0);
+    }
+    gl.disable(gl.CULL_FACE);
+    if (show.line) {
+        gl.useProgram(wire.p);
+        gl.uniformMatrix4fv(wire.u.m, false, M); gl.uniform2f(wire.u.screen, canvas.width, canvas.height); gl.uniform1f(wire.u.cut, top);
+        for (const [l, w, c] of [[splays, 1.2, [.25, .45, .5]], [lines, 2.4, [.78, .16, .12]]]) {
+            if (!l.count) continue;
+            gl.uniform1f(wire.u.width, w * scale); gl.uniform4f(wire.u.color, ...c, 1); gl.bindVertexArray(l.v);
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, l.count);
+        }
+    }
+    gl.bindVertexArray(null);
+    placeNames(top);
+    if (cam.in) sight();
+    $('needle').setAttribute('transform', `rotate(${-cam.yaw * 180 / Math.PI})`);
+    $('n').setAttribute('x', -Math.sin(cam.yaw) * 23); $('n').setAttribute('y', -Math.cos(cam.yaw) * 23);
+}
+
+const tags = D.stations.filter(s => s[0]).map(s => {
+    const b = document.createElement('button');
+    b.textContent = s[0]; b.onclick = () => enter(s.slice(1, 4), s.slice(4)); b.hidden = true;
+    $('names').append(b);
+    return {b, p: s.slice(1, 4), stand: s.slice(4), w: 12 + 8 * s[0].length, seen: false};
+});
+// Inside, only stations in view get their name: the graphics card tells whether rock hides them, a moment later.
+let asked = [];
+function sight() {
+    if (asked.length) return;
+    gl.useProgram(wire.p); gl.uniform4f(wire.u.color, 0, 0, 0, 0); gl.uniform1f(wire.u.width, 3); gl.colorMask(false, false, false, false); gl.depthMask(false);
+    for (const t of tags) {
+        const to = eye.map((v, i) => v - t.p[i]), d = Math.hypot(...to);
+        if (d > 25 || project(t.p)[2] < .6) { t.seen = false; continue; }
+        const near = t.p.map((v, i) => v + to[i] / d * Math.min(.5, d * .3)), l = wires([...near, near[0], near[1], near[2] + .03]), query = gl.createQuery();
+        gl.beginQuery(gl.ANY_SAMPLES_PASSED, query); gl.bindVertexArray(l.v); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1); gl.endQuery(gl.ANY_SAMPLES_PASSED);
+        asked.push({t, l, query});
+    }
+    gl.bindVertexArray(null); gl.colorMask(true, true, true, true); gl.depthMask(true);
+    const answer = () => {
+        if (asked.some(a => !gl.getQueryParameter(a.query, gl.QUERY_RESULT_AVAILABLE))) return setTimeout(answer, 16);
+        let changed = false;
+        for (const a of asked) { const seen = !!gl.getQueryParameter(a.query, gl.QUERY_RESULT); changed ||= seen !== a.t.seen; a.t.seen = seen; gl.deleteQuery(a.query); gl.deleteVertexArray(a.l.v); gl.deleteBuffer(a.l.b); }
+        asked = [];
+        if (changed) draw();
+    };
+    if (asked.length) setTimeout(answer, 16);
+}
+function placeNames(top) {   // the nearest win where names would overlap
+    const taken = [];
+    for (const t of tags) { t.q = project(t.p); t.on = show.names && t.q[2] > (cam.in ? .6 : 0) && (!cam.in || t.seen) && t.p[2] <= top && t.q[0] > -20 && t.q[0] < W && t.q[1] > 60 && t.q[1] < H - 70; }
+    for (const t of [...tags].sort((a, b) => a.q[2] - b.q[2])) {
+        const [x, y] = t.q;
+        if (t.on && taken.some(k => x < k[0] + k[2] && k[0] < x + t.w && Math.abs(y - k[1]) < 17)) t.on = false;
+        if (t.on) { taken.push([x, y, t.w]); t.b.style.transform = `translate(${x + 3}px,${y - 14}px)`; }
+        t.b.hidden = !t.on;
+    }
+}
+
+const go = (to, time) => { if (calm || !time) { Object.assign(cam, to); going = null; } else going = {from: {...cam, at: [...cam.at]}, to: {...cam, ...to}, start: performance.now(), time}; draw(); };
+function enter(p, stand) {
+    let yaw = cam.yaw, pitch = 0;
+    if (!cam.in) {   // look along the longest shot from here
+        let best = 0;
+        for (let i = 0; i < D.lines.length; i += 6) for (const [a, b] of [[i, i + 3], [i + 3, i]]) {
+            const f = D.lines.slice(a, a + 3), d = D.lines.slice(b, b + 3).map((v, k) => v - f[k]), l = Math.hypot(...d);
+            if (Math.hypot(...f.map((v, k) => v - p[k])) < .01 && l > best) { best = l; yaw = Math.atan2(d[0], d[1]); pitch = Math.asin(d[2] / l) * .7; }
+        }
+        cam = {in: true, at: [...stand], yaw, pitch, dist: cam.dist};
+        document.body.classList.add('inside');
+        words(); draw();
+    }
+    else go({at: [...stand]}, 700);
+    canvas.focus({preventScroll: true});
+}
+function leave() { cam = all(); going = null; document.body.classList.remove('inside'); words(); draw(); }
+
+const bar = $('bar'), keys = {};
+const button = (name, act) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = b.dataset.t = T[name]; b.onclick = act; bar.append(b); return keys[name] = b; };
+const toggle = name => { const b = button(name, () => { show[name] = !show[name]; b.setAttribute('aria-pressed', show[name]); draw(); }); b.setAttribute('aria-pressed', show[name]); };
+button('leave', leave);
+button('reset', () => { cut = 1; keys.cut.firstElementChild.value = 1; go(all(), 500); });
+if (meshes.length) toggle('open');
+if (meshes.some(m => m.calcite)) toggle('forms');
+toggle('line'); toggle('names');
+if (meshes.length && natural) toggle('height');
+const slice = document.createElement('label');
+slice.innerHTML = '<input type="range" min="0.05" max="1" step="0.01" value="1">';
+slice.prepend(T.cut);
+slice.firstElementChild.oninput = e => { cut = +e.target.value; draw(); };
+bar.append(slice); keys.cut = slice;
+const words = () => {
+    keys.leave.hidden = !cam.in; keys.reset.hidden = slice.hidden = cam.in;
+    if (keys.open) keys.open.hidden = cam.in;
+    $('about').textContent = `${Math.round(D.length)} ${T.m}, ${tags.length} ${T.st}. ${cam.in ? T.inside : T.hint} ${!meshes.length ? T.bare : natural ? T.nat : T.est}`;
+};
+words();
+
+const touch = new Map();
+canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); touch.set(e.pointerId, [e.clientX, e.clientY]); going = null; });
+for (const n of ['pointerup', 'pointercancel']) canvas.addEventListener(n, e => touch.delete(e.pointerId));
+const slide = (x, y) => { const r = [Math.cos(cam.yaw), -Math.sin(cam.yaw), 0], u = cross(r, lookOf(cam)), k = cam.dist * .69 / H; cam.at = cam.at.map((v, i) => v - (r[i] * x - u[i] * y) * k); };
+const zoom = f => { cam.dist = Math.min(radius * 8, Math.max(radius * .03, cam.dist * f)); };
+const walk = d => { const l = lookOf(cam); cam.at = cam.at.map((v, i) => Math.min(hi[i] + 1, Math.max(lo[i] - 1, v + l[i] * d))); };
+canvas.addEventListener('pointermove', e => {
+    const old = touch.get(e.pointerId);
+    if (!old) return;
+    const x = e.clientX - old[0], y = e.clientY - old[1];
+    if (touch.size === 2) {
+        const other = [...touch].find(t => t[0] !== e.pointerId)[1], a = Math.hypot(old[0] - other[0], old[1] - other[1]), b = Math.hypot(e.clientX - other[0], e.clientY - other[1]);
+        if (cam.in) walk((b - a) * .02); else { zoom(a / Math.max(b, 1)); slide(x / 2, y / 2); }
+    }
+    else if (cam.in) { cam.yaw -= x * .004; cam.pitch = Math.min(1.5, Math.max(-1.5, cam.pitch + y * .004)); }
+    else if (e.buttons & 6 || e.shiftKey) slide(x, y);
+    else { cam.yaw += x * .006; cam.pitch = Math.min(1.57, Math.max(-1.57, cam.pitch + y * .006)); }
+    touch.set(e.pointerId, [e.clientX, e.clientY]);
+    draw();
+});
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+addEventListener('wheel', e => { if (bar.contains(e.target)) return; e.preventDefault(); going = null; const d = e.deltaY * (e.deltaMode ? 30 : 1); if (cam.in) walk(-d * .006); else zoom(Math.exp(d * .0012)); draw(); }, {passive: false});
+addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'Escape' && cam.in) return leave();
+    const k = {ArrowUp: [0, 1], w: [0, 1], ArrowDown: [0, -1], s: [0, -1], ArrowLeft: [-1, 0], a: [-1, 0], ArrowRight: [1, 0], d: [1, 0]}[e.key];
+    if (!k || e.ctrlKey || e.metaKey) return;
+    e.preventDefault(); going = null;
+    if (cam.in) { cam.yaw += k[0] * .12; walk(k[1] * .4); } else { cam.yaw -= k[0] * .1; cam.pitch = Math.min(1.57, Math.max(-1.57, cam.pitch + k[1] * .1)); }
+    draw();
+});
+addEventListener('resize', draw);
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
+// #station=NAME opens the page inside, for links.
+const start = tags.find(t => '#station=' + encodeURIComponent(t.b.textContent) === location.hash);
+if (start) enter(start.p, start.stand);
+draw();
+</script>
+</body>
+</html>

@@ -70,6 +70,8 @@ cannot do that). `--scale 1:200 --page A3` fix the scale and paper; otherwise th
 
 ### 3D model
 
+    wallsc model cave.wpj cave.html [--lang tr]                   # one file, opens in any browser; click a station to go inside
+    wallsc model cave.3d cave.html                                # a Survex file; without LRUDs in it only the line
     wallsc model cave.wpj cave.glb [--features features.txt]      # Blender, web viewers; also .obj
     wallsc model cave.wpj cave.stl --scale 1:200                  # 3D printing, millimetres
 
@@ -81,6 +83,15 @@ in metres from the station; formations find floor and roof themselves.
     column 3 1.5,0 0.3          # radius
     stalactite 3 -1,0.5 1.2 0.2 # length, radius; also stalagmite
     boulder 3 0,-2 0.6          # radius
+
+`--natural` shapes the passage like a real cave: it bends through the stations, has a level floor and uneven rock, and turns four or more wall shots
+around a station into one chamber (without it they are separate tubes). `--formations none|few|many` adds invented stalactites, stalagmites, columns and
+boulders, never in a measured line. `--relief 0..3` is the unevenness, `--seed N` another variant; the same seed gives the same cave.
+
+- Only stations, LRUD points and wall shots are measured. Tell the user that the rest is invented, and never take volumes, widths or formations from it.
+- `points_missed` counts measured points the wall does not reach. If it is not 0, look for a wrong LRUD first.
+- For known formations use `--features`, with `--formations none` if nothing else should be shown.
+- Without `--branch`, only the largest connected part is in the model: make one file for each survey that is not connected.
 
 Between stations the model is interpolation, and where nobody measured it repeats the neighbouring station (a warning names those). Tell the user
 that volume and walls are estimates. More LRUDs and wall shots make it better.

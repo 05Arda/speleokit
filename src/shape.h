@@ -23,7 +23,29 @@ struct Tube {
     Vec right;            // horizontal, unit length, square to the shot
     Vec ra, rb;           // the direction in which right was measured at each end
     bool round = false;   // a wall shot: da[0] and db[0] are radii
+    int group = -1;       // pieces of one shot (see natural.cpp)
+    double endA = 0, endB = 0;   // how far the passage goes on beyond an end nobody surveyed on from
+    const struct Room *room = nullptr;   // at a; then nothing else is used
+    double size() const;  // mean half-width
 };
+double smoothStep(double a, double b, double x);
+
+// A chamber seen from one station by wall shots all around.
+struct Room {
+    std::vector<std::pair<double, double>> wall;   // direction (radians, counterclockwise from +x) and distance, in order
+    std::vector<double> slope;
+    double up, down, most;                         // most: the greatest distance
+    double radius(double direction) const;
+};
+// How rock looks where nobody measured it (natural.cpp).
+struct Look {
+    unsigned seed = 1;
+    double relief = 1;                  // height of the unevenness, 1 = usual
+    std::vector<Vec> keep;              // measured points on the wall, where it stays put
+    double height(double size) const;
+    double uneven(const Vec &p, double size, double floor) const;   // floor: 1 on the ground, 0 on walls and roof; at most 2.5 heights
+};
+double noise(const Vec &p, unsigned seed);   // smooth, -1 to 1, a feature about every metre
 
 struct Leg { long from, to; Vec a, b; };                       // a shot as drawn
 struct Splay { long station; Vec a, b; };                      // a wall shot as drawn
@@ -47,10 +69,11 @@ long highestStation(const Result &r, int component);
 // Signed values on a sparse grid: negative inside the passage.
 class Field {
 public:
-    bool build(const std::vector<Tube> &tubes, double wantedCell);   // false if there is nothing to build
+    bool build(const std::vector<Tube> &tubes, double wantedCell, const Look *look = nullptr);   // false if there is nothing to build
     double cell = 0;
     float at(int i, int j, int k) const;
     float value(const Vec &p) const;       // at the nearest grid point
+    double exact(const Vec &p) const;      // between grid points; at most 4 cells
     Vec point(double i, double j, double k) const { return Vec(i * cell, j * cell, k * cell); }
     void add(const std::function<double(const Vec &)> &f, const Vec &lo, const Vec &hi);      // unite with f < 0
     void remove(const std::function<double(const Vec &)> &f, const Vec &lo, const Vec &hi);   // take away f < 0

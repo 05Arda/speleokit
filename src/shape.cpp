@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <math.h>
 #include <set>
+#include <thread>
+#include <atomic>
 #include "shape.h"
 
 double dot(const Vec &a, const Vec &b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
@@ -177,7 +179,7 @@ Scene makeScene(const Result &r, int component, double azimuth, long unrolled)
 
 // ---- field ----
 
-static double smoothStep(double a, double b, double x) { x = std::min(1.0, std::max(0.0, (x - a) / (b - a))); return x * x * (3 - 2 * x); }
+double smoothStep(double a, double b, double x) { x = std::min(1.0, std::max(0.0, (x - a) / (b - a))); return x * x * (3 - 2 * x); }
 
 // About the distance to an ellipsoid with these half axes. slant: cosine of the slope along which z is measured upright.
 static double ellipsoid(double x, double rx, double z, double rz, double c, double rc, double slant)
@@ -187,8 +189,29 @@ static double ellipsoid(double x, double rx, double z, double rz, double c, doub
     return k1 > 1e-9 ? k0 * (k0 - 1) / k1 : -std::min(rx, std::min(rz, rc));
 }
 
+double Tube::size() const
+{
+    if (room) return std::min(room->most, room->up + room->down);
+    return round ? (da[0] + db[0]) / 2 : (da[0] + da[1] + da[2] + da[3] + db[0] + db[1] + db[2] + db[3]) / 8;
+}
+
+// The same with a flat floor and a low vault: exponents above 2 fill the corners of the section.
+static double vault(double x, double rx, double z, double rz, double c, double rc, double slant)
+{
+    const double p = z < 0 ? 3.5 : 2.3, a = x / rx, e = c / rc, b = fabs(z) / rz, m = a * a + e * e;
+    const double mp = m > 1e-12 ? pow(m, p / 2) : 0, bp = b > 1e-6 ? pow(b, p) : 0, sum = mp + bp, k = pow(sum, 1 / p);
+    if (k < 1e-6) return -std::min(rx, std::min(rz, rc));
+    const double g = m > 1e-12 ? mp / m : 0, h = k / sum, x1 = g * a / rx, x2 = g * e / rc, x3 = b > 1e-6 ? bp / b / (rz * slant) : 0;
+    const double slope = h * sqrt(x1 * x1 + x2 * x2 + x3 * x3);
+    return slope > 1e-9 ? (k - 1) / slope : -std::min(rx, std::min(rz, rc));
+}
+
 static double tubeValue(const Tube &t, const Vec &q)
 {
+    if (t.room) {
+        const Vec o = q - t.a;
+        return vault(hypot(o.x, o.y), t.room->radius(atan2(o.y, o.x)), o.z, o.z < 0 ? t.room->down : t.room->up, 0, 1, 1);
+    }
     Vec d = t.b - t.a, w = q - t.a;
     double len = norm(d), s = len > 1e-6 ? dot(w, d) / (len * len) : 0, u = std::min(1.0, std::max(0.0, s));
     w = q - (t.a + d * u);
@@ -221,8 +244,8 @@ static double tubeValue(const Tube &t, const Vec &q)
         side_ = side_ * (1 / norm(side_));
         double e[4];
         for (int i = 0; i < 4; i++) e[i] = std::max(t.da[i] + (t.db[i] - t.da[i]) * f, SMALL);
-        double cap = std::min(0.5, std::max(SMALL, (e[0] + e[1]) / 4)), x = dot(o, side_);
-        flat = ellipsoid(x, x < 0 ? e[0] : e[1], o.z, o.z < 0 ? e[3] : e[2], c, cap, cosine);
+        double cap = std::max(c < 0 ? t.endA : t.endB, std::min(0.5, std::max(SMALL, (e[0] + e[1]) / 4))), x = dot(o, side_);
+        flat = (t.group < 0 ? ellipsoid : vault)(x, x < 0 ? e[0] : e[1], o.z, o.z < 0 ? e[3] : e[2], c, cap, cosine);
     }
     if (v > 0) {   // a shaft: round, as wide as left and right
         double x = dot(w, t.right), y = dot(w, n), c = s < 0 || s > 1 ? dot(w, dir) : 0, r = std::max(side, SMALL);
@@ -253,6 +276,18 @@ float Field::at(int i, int j, int k) const
     auto it = blocks.find(key(i >> 3, j >> 3, k >> 3));
     return it == blocks.end() ? OUTSIDE : it->second.v[(i & 7) | (j & 7) << 3 | (k & 7) << 6];
 }
+double Field::exact(const Vec &p) const
+{
+    const double x = p.x / cell, y = p.y / cell, z = p.z / cell;
+    const int i = (int)floor(x), j = (int)floor(y), k = (int)floor(z);
+    double sum = 0;
+    for (int n = 0; n < 8; n++) {
+        const int a = n & 1, b = n >> 1 & 1, c = n >> 2;
+        const double v = std::min(4 * cell, std::max(-4 * cell, (double)at(i + a, j + b, k + c)));
+        sum += v * fabs(1 - a - (x - i)) * fabs(1 - b - (y - j)) * fabs(1 - c - (z - k));
+    }
+    return sum;
+}
 float Field::value(const Vec &p) const { return at((int)lround(p.x / cell), (int)lround(p.y / cell), (int)lround(p.z / cell)); }
 
 void Field::cover(const std::function<double(const Vec &)> &f, const Vec &lo, const Vec &hi, int op)
@@ -270,7 +305,7 @@ void Field::cover(const std::function<double(const Vec &)> &f, const Vec &lo, co
 void Field::add(const std::function<double(const Vec &)> &f, const Vec &lo, const Vec &hi) { Vec m(2 * cell, 2 * cell, 2 * cell); cover(f, lo - m, hi + m, 0); }
 void Field::remove(const std::function<double(const Vec &)> &f, const Vec &lo, const Vec &hi) { Vec m(2 * cell, 2 * cell, 2 * cell); cover(f, lo - m, hi + m, 1); }
 
-bool Field::build(const std::vector<Tube> &tubes, double wanted)
+bool Field::build(const std::vector<Tube> &tubes, double wanted, const Look *look)
 {
     if (tubes.empty()) return false;
     const size_t most = 60000;   // blocks: 120 MB
@@ -281,7 +316,9 @@ bool Field::build(const std::vector<Tube> &tubes, double wanted)
         for (size_t n = 0; n < tubes.size() && nearby.size() <= most; n++) {
             const Tube &t = tubes[n];
             double rad = 0;
-            for (int i = 0; i < (t.round ? 1 : 4); i++) rad = std::max(rad, std::max(t.da[i], t.db[i]));
+            if (t.room) rad = hypot(t.room->most, std::max(t.room->up, t.room->down));
+            else for (int i = 0; i < (t.round ? 1 : 4); i++) rad = std::max(rad, std::max(t.da[i], t.db[i]));
+            if (look) rad += 0.5;
             rad += BLEND + reach;
             Vec d = t.b - t.a;
             double dd = dot(d, d);
@@ -295,14 +332,54 @@ bool Field::build(const std::vector<Tube> &tubes, double wanted)
             }
         }
         if (nearby.size() > most) continue;
-        for (auto &kv : nearby) {
+        // Blocks do not depend on each other: share them out among the processors.
+        typedef std::pair<const uint64_t, std::vector<int>> Work;
+        std::vector<const Work *> work;
+        for (auto &kv : nearby) work.push_back(&kv);
+        const size_t hands = std::min<size_t>(16, std::max(1u, std::thread::hardware_concurrency()));
+        std::vector<std::vector<std::pair<uint64_t, Block>>> done(hands);
+        std::atomic<size_t> next(0);
+        auto run = [&](size_t hand) { for (size_t one; (one = next++) < work.size();) {
+            const Work &kv = *work[one];
             int bi, bj, bk;
             unkey(kv.first, bi, bj, bk);
             Block b;
             bool useful = false;
+            std::vector<Vec> keep;
+            if (look) {
+                const Vec m((bi + 0.5) * size, (bj + 0.5) * size, (bk + 0.5) * size);
+                for (auto &p : look->keep) if (norm(p - m) < reach + 1.5) keep.push_back(p);
+            }
             for (int n = 0; n < 512; n++) {
                 Vec q = point(bi * 8 + (n & 7), bj * 8 + (n >> 3 & 7), bk * 8 + (n >> 6));
                 double v = OUTSIDE;
+                if (look) {   // pieces of a shot meet without rounding
+                    double weights = 0, sizes = 0, grounds = 0, g = OUTSIDE;
+                    for (size_t m = 0; m < kv.second.size(); m++) {
+                        const Tube &t = tubes[kv.second[m]];
+                        const double one = tubeValue(t, q), close = std::max(0.02, one + 1.2), w = 1 / (close * close * close * close);
+                        weights += w; sizes += w * t.size();
+                        const Vec d = t.b - t.a;
+                        const double u = dot(d, d) > 0 ? std::min(1.0, std::max(0.0, dot(q - t.a, d) / dot(d, d))) : 0;
+                        const double depth = t.room ? t.room->down : t.round ? 1e9 : t.da[3] + (t.db[3] - t.da[3]) * u;
+                        if (!t.room && fabs(d.z) > 2 * hypot(d.x, d.y)) {} else grounds += w * smoothStep(0.4, 0.9, (t.a.z + d.z * u - q.z) / std::max(depth, SMALL));
+                        g = std::min(g, one);
+                        if (t.group >= 0 && m + 1 < kv.second.size() && tubes[kv.second[m + 1]].group == t.group) continue;
+                        const double h = std::max(BLEND - fabs(v - g), 0.0) / BLEND;
+                        v = std::min(v, g) - h * h * BLEND / 4;
+                        g = OUTSIDE;
+                    }
+                    const double s = sizes / weights;
+                    if (fabs(v) < 2.5 * look->height(s) + 2 * cell) {
+                        double quiet = 1;
+                        const double r = std::min(1.5, std::max(0.3, 0.3 * s));
+                        for (auto &p : keep) quiet = std::min(quiet, smoothStep(0.1 * r, r, norm(p - q)));
+                        if (quiet > 0) v += quiet * look->uneven(q, s, grounds / weights);
+                    }
+                    b.v[n] = (float)v;
+                    useful |= v < 2 * cell;
+                    continue;
+                }
                 for (int i : kv.second) {
                     double g = tubeValue(tubes[i], q), h = std::max(BLEND - fabs(v - g), 0.0) / BLEND;
                     v = std::min(v, g) - h * h * BLEND / 4;
@@ -310,8 +387,17 @@ bool Field::build(const std::vector<Tube> &tubes, double wanted)
                 b.v[n] = (float)v;
                 useful |= v < 2 * cell;
             }
-            if (useful) blocks[kv.first] = b;
-        }
+            if (useful) done[hand].push_back({kv.first, b});
+        } };
+        std::vector<std::thread> threads;
+        for (size_t h = 1; h < hands; h++) threads.emplace_back(run, h);
+        run(0);
+        for (auto &t : threads) t.join();
+        std::vector<const std::pair<uint64_t, Block> *> order;   // the same order every time, so that the same input gives the same file
+        for (auto &d : done) for (auto &b : d) order.push_back(&b);
+        std::sort(order.begin(), order.end(), [](const std::pair<uint64_t, Block> *a, const std::pair<uint64_t, Block> *b) { return a->first < b->first; });
+        blocks.reserve(order.size());
+        for (auto *b : order) blocks[b->first] = b->second;
         return true;
     }
 }

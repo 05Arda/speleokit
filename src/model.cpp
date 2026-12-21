@@ -1,11 +1,11 @@
-// model: the passage as a closed surface, in glTF binary, OBJ or STL.
+// model: the passage as a closed surface, as a page for the browser, in glTF binary, OBJ or STL.
 #include <algorithm>
 #include <math.h>
 #include <sstream>
 #include <string.h>
 #include <sys/stat.h>
+#include "natural.h"
 #include "output.h"
-#include "shape.h"
 
 static std::string f6(double v) { char b[40]; snprintf(b, sizeof(b), "%.5g", v); return b; }
 static void put32(std::string &s, uint32_t v) { s.append((const char *)&v, 4); }
@@ -77,165 +77,320 @@ static int addFeatures(Command &c, const std::string &path, const Result &r, con
     return code;
 }
 
+static const char viewer[] =
+#include "../build/gen/viewer.inc"
+;
+
+struct Model {
+    std::string title;
+    std::vector<Mesh> meshes;
+    std::vector<std::pair<Vec, Vec>> lines, splays;
+    std::vector<std::pair<std::string, Vec>> stations;
+    std::vector<Vec> stand;             // where to look around at each station: not with the nose on the wall
+    Vec origin, lo, hi;
+    bool natural = false;
+    double length = 0;
+};
+
+static std::string glb(const Model &m)   // glTF: y up, x east, z south
+{
+    std::string bin, views, accessors, meshes, nodes, kids, top;
+    int count = 0;
+    auto acc = [&](const std::function<void()> &fill, int type, size_t n, const char *shape, bool bounds, bool index = false) {
+        const size_t from = bin.size();
+        fill();
+        views += (count ? "," : "") + std::string("{\"buffer\":0,\"byteOffset\":") + str((long)from) + ",\"byteLength\":" + str((long)(bin.size() - from)) + ",\"target\":" + (index ? "34963" : "34962") + "}";
+        accessors += (count ? "," : "") + std::string("{\"bufferView\":") + str(count) + ",\"componentType\":" + str(type) + ",\"count\":" + str((long)n) + ",\"type\":\"" + shape + "\"";
+        if (bounds) {   // exact single precision, as the format requires
+            float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, q[3];
+            for (size_t i = 0; i < n; i++) { memcpy(q, bin.data() + from + 12 * i, 12); for (int k = 0; k < 3; k++) { mn[k] = std::min(mn[k], q[k]); mx[k] = std::max(mx[k], q[k]); } }
+            char s[200];
+            snprintf(s, sizeof(s), ",\"min\":[%.9g,%.9g,%.9g],\"max\":[%.9g,%.9g,%.9g]", mn[0], mn[1], mn[2], mx[0], mx[1], mx[2]);
+            accessors += s;
+        }
+        accessors += "}";
+        return str(count++);
+    };
+    auto put = [&](const Vec &q) { putf(bin, q.x); putf(bin, q.z); putf(bin, -q.y); };
+    auto vec = [](const Vec &v) { return "[" + f6(v.x) + "," + f6(v.z) + "," + f6(-v.y) + "]"; };
+    int meshCount = 0, nodeCount = 0;
+    auto node = [&](const std::string &name, const std::string &primitive) {
+        meshes += (meshCount ? "," : "") + std::string("{\"name\":") + quoted(name) + ",\"primitives\":[" + primitive + "]}";
+        nodes += (nodeCount ? "," : "") + std::string("{\"name\":") + quoted(name) + ",\"mesh\":" + str(meshCount++) + "}";
+        top += (nodeCount ? "," : "") + str(nodeCount);
+        nodeCount++;
+    };
+    for (auto &a : m.meshes) {
+        const std::string p = acc([&] { for (auto &q : a.p) put(q); }, 5126, a.p.size(), "VEC3", true);
+        const std::string n = acc([&] { for (auto &q : a.normal) put(q); }, 5126, a.p.size(), "VEC3", false);
+        const std::string k = acc([&] { for (float v : a.rgb) putf(bin, pow(v, 2.2)); }, 5126, a.p.size(), "VEC3", false);
+        const std::string i = acc([&] { for (uint32_t v : a.t) put32(bin, v); }, 5125, a.t.size(), "SCALAR", false, true);
+        node(a.name, "{\"attributes\":{\"POSITION\":" + p + ",\"NORMAL\":" + n + ",\"COLOR_0\":" + k + "},\"indices\":" + i + ",\"material\":" + (a.calcite ? "2" : "0") + "}");
+    }
+    if (!m.lines.empty()) node("Centerline", "{\"attributes\":{\"POSITION\":" + acc([&] { for (auto &l : m.lines) { put(l.first); put(l.second); } }, 5126, m.lines.size() * 2, "VEC3", true) + "},\"mode\":1,\"material\":1}");
+    for (auto &s : m.stations) { nodes += ",{\"name\":" + quoted("Station " + s.first) + ",\"translation\":" + vec(s.second) + "}"; kids += (kids.empty() ? "" : ",") + str(nodeCount++); }
+    std::string js = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"wallsc\",\"extras\":{\"origin_east_north_up\":[" + num(m.origin.x) + "," + num(m.origin.y) + "," + num(m.origin.z) + "]" +
+        (m.natural ? ",\"note\":\"Only stations, shots and LRUD points are measured. Relief and formations are invented.\"" : "") + "}},\"scene\":0,\"scenes\":[{\"name\":" + quoted(m.title) + ",\"nodes\":[" + top + "," + str(nodeCount) + "]}],\"nodes\":[" +
+        nodes + ",{\"name\":\"Stations\",\"children\":[" + kids + "]}],\"materials\":[{\"name\":\"Rock\",\"doubleSided\":true,\"pbrMetallicRoughness\":{\"metallicFactor\":0,\"roughnessFactor\":0.9}},"
+        "{\"name\":\"Line\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.8,0.1,0.1,1],\"metallicFactor\":0}},{\"name\":\"Calcite\",\"doubleSided\":true,\"pbrMetallicRoughness\":{\"metallicFactor\":0,\"roughnessFactor\":0.45}}],\"meshes\":[" +
+        meshes + "],\"accessors\":[" + accessors + "],\"bufferViews\":[" + views + "],\"buffers\":[{\"byteLength\":" + str((long)bin.size()) + "}]}";
+    while (js.size() % 4) js += ' ';
+    std::string data = "glTF";
+    put32(data, 2);
+    put32(data, (uint32_t)(28 + js.size() + bin.size()));
+    put32(data, (uint32_t)js.size());
+    data += "JSON" + js;
+    put32(data, (uint32_t)bin.size());
+    return data + std::string("BIN\0", 4) + bin;
+}
+
+static std::string base64(const std::string &s)
+{
+    static const char *k = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string o;
+    o.reserve(s.size() * 4 / 3 + 4);
+    for (size_t i = 0; i < s.size(); i += 3) {
+        uint32_t v = 0;
+        for (size_t n = 0; n < 3; n++) v = v << 8 | (i + n < s.size() ? (unsigned char)s[i + n] : 0);
+        for (size_t n = 0; n < 4; n++) o += n <= std::min<size_t>(3, s.size() - i) ? k[v >> (18 - 6 * n) & 63] : '=';
+    }
+    return o;
+}
+
+// One page with the model and everything needed to show it: no network, no other files.
+static std::string page(const Model &m, const std::string &lang)
+{
+    auto vec = [](const Vec &v) { return num(v.x) + "," + num(v.y) + "," + num(v.z); };
+    std::string js = "{\"title\":" + quoted(m.title) + ",\"lang\":" + quoted(lang) + ",\"natural\":" + (m.natural ? "true" : "false") + ",\"length\":" + num(m.length, 1) +
+        ",\"lo\":[" + vec(m.lo) + "],\"hi\":[" + vec(m.hi) + "],\"stations\":[";
+    for (size_t i = 0; i < m.stations.size(); i++) js += (i ? "," : "") + std::string("[") + quoted(m.stations[i].first) + "," + vec(m.stations[i].second) + "," + vec(m.stand[i]) + "]";
+    for (auto l : {std::make_pair("lines", &m.lines), std::make_pair("splays", &m.splays)}) {
+        js += std::string("],\"") + l.first + "\":[";
+        for (size_t i = 0; i < l.second->size(); i++) js += (i ? "," : "") + vec((*l.second)[i].first) + "," + vec((*l.second)[i].second);
+    }
+    js += "],\"meshes\":[";
+    for (size_t i = 0; i < m.meshes.size(); i++) {
+        const Mesh &a = m.meshes[i];
+        std::string p, n, k, t;
+        const Vec d = m.hi - m.lo;
+        auto u16 = [&](double v, double lo, double size) { const unsigned w = (unsigned)lround(std::min(1.0, std::max(0.0, size > 0 ? (v - lo) / size : 0)) * 65535); p += (char)w; p += (char)(w >> 8); };
+        for (auto &q : a.p) { u16(q.x, m.lo.x, d.x); u16(q.y, m.lo.y, d.y); u16(q.z, m.lo.z, d.z); }
+        for (auto &q : a.normal) for (double v : {q.x, q.y, q.z}) n += (char)(signed char)lround(v * 127);
+        for (float v : a.rgb) k += (char)lround(std::min(1.0f, std::max(0.0f, v)) * 255);
+        for (uint32_t v : a.t) put32(t, v);
+        js += (i ? "," : "") + std::string("{\"calcite\":") + (a.calcite ? "true" : "false") + ",\"p\":\"" + base64(p) + "\",\"n\":\"" + base64(n) + "\",\"c\":\"" + base64(k) + "\",\"i\":\"" + base64(t) + "\"}";
+    }
+    js += "]}";
+    std::string safe;   // no tag may end the script
+    for (char ch : js) { if (ch == '<') safe += "\\u003c"; else safe += ch; }
+    std::string title;
+    for (char ch : m.title) { if (ch == '<') title += "&lt;"; else if (ch == '&') title += "&amp;"; else title += ch; }
+    std::string out = viewer;
+    auto fill = [&](const char *what, const std::string &with) { const size_t at = out.find(what); if (at != std::string::npos) out.replace(at, strlen(what), with); };
+    fill("%TITLE%", title);
+    fill("%DATA%", safe);
+    return out;
+}
+
 int cmdModel(Command &c)
 {
-    const std::string path = c.arg(1);
-    size_t dot_ = path.rfind('.');
-    std::string ext = dot_ == std::string::npos ? "" : path.substr(dot_ + 1);
-    for (char &ch : ext) ch = (char)tolower(ch);
-    if (ext != "glb" && ext != "obj" && ext != "stl") return c.fail("the output is a .glb, .obj or .stl file", USAGE_ERROR);
+    const std::string path = c.arg(1), in = c.arg(0);
+    auto extension = [](const std::string &p) { const size_t dot = p.rfind('.'); std::string e = dot == std::string::npos ? "" : p.substr(dot + 1); for (char &ch : e) ch = (char)tolower(ch); return e; };
+    const std::string ext = extension(path);
+    if (ext != "html" && ext != "glb" && ext != "obj" && ext != "stl") return c.fail("the output is an .html, .glb, .obj or .stl file", USAGE_ERROR);
     double scale = 0;
     if (c.has("scale")) {
         std::string s = c.get("scale");
         if (!s.compare(0, 2, "1:")) s.erase(0, 2);
         scale = atof(s.c_str());
         if (!(scale > 0)) return c.fail("--scale is 1:N, for example 1:100", USAGE_ERROR);
-        if (ext != "stl") return c.fail("--scale is for .stl; .glb and .obj are in metres", USAGE_ERROR);
+        if (ext != "stl") return c.fail("--scale is for .stl; the other formats are in metres", USAGE_ERROR);
     }
+    const bool natural = c.has("natural");
+    for (const char *o : {"formations", "relief", "seed"}) if (c.has(o) && !natural) return c.fail(std::string("--") + o + " needs --natural", USAGE_ERROR);
+    const std::string density = c.get("formations", "few"), lang = c.get("lang");
+    if (density != "none" && density != "few" && density != "many") return c.fail("--formations is none, few or many", USAGE_ERROR);
+    if (!lang.empty() && lang != "en" && lang != "tr") return c.fail("--lang is en or tr", USAGE_ERROR);
+    Look look;
+    look.relief = c.number("relief", 1);
+    look.seed = (unsigned)c.number("seed", 1);
+    if (!(look.relief >= 0 && look.relief <= 3)) return c.fail("--relief is between 0 and 3", USAGE_ERROR);
     struct stat st;
     if (!stat(path.c_str(), &st) && !c.has("force")) return c.fail(path + " exists; add --force to replace it", FAILURE);
     CompileOptions co;
     Result r;
-    int code = c.loadProjectArg();
-    if (code || (code = c.compile(co, r))) return code;
+    Model model;
+    int code;
+    const bool survex = extension(in) == "3d";
+    if (survex) {
+        std::string error;
+        for (const char *o : {"branch", "check-duplicates", "float", "keep"}) if (c.has(o)) return c.fail(std::string("--") + o + " is for Walls projects", USAGE_ERROR);
+        if (!loadSurvex(in, r, model.title, c.out.diags, error)) return c.fail(error, FAILURE);
+    }
+    else {
+        if ((code = c.loadProjectArg()) || (code = c.compile(co, r))) return code;
+        model.title = text(c.branch->title);
+    }
+    if (c.has("title")) model.title = c.get("title");
     const int comp = (int)c.number("component", 1);
     if (comp < 1 || comp > (int)r.components.size()) return c.fail("There is no component " + c.get("component", "1"), NOT_FOUND);
     Scene sc = makeScene(r, comp, 90, 0);
-    if (!sc.measured) return c.fail("no station of this component has passage dimensions (LRUD) or wall shots, so there is no passage to model", FAILURE);
+    const bool walls = sc.measured;
+    if (!walls) {
+        if (ext == "obj" || ext == "stl") return c.fail("no station of this component has passage dimensions (LRUD) or wall shots, so there is no passage to model", FAILURE);
+        c.out.diags.push_back({"warning", "", std::string("There are no passage dimensions (LRUD) or wall shots") + (survex ? " in the .3d file" : "") + ", so only the survey line is shown" + (survex ? ". If the Walls project is at hand, use that" : ""), 0, 0});
+    }
     if (r.components.size() > 1) c.out.diags.push_back({"info", "", "Only component " + str(comp) + " of " + str((long)r.components.size()) + " is in the model (see --component)", 0, 0});
 
     Vec lo(1e18, 1e18, 1e18), hi(-1e18, -1e18, -1e18);
-    for (auto &kv : sc.at) { auto &p = kv.second; lo = Vec(std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)); hi = Vec(std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)); }
+    auto grow = [&](const Vec &p) { lo = Vec(std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)); hi = Vec(std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)); };
+    for (auto &kv : sc.at) grow(kv.second);
     // Near the origin, because the formats hold single precision: subtract whole metres.
     Vec origin(floor((lo.x + hi.x) / 2), floor((lo.y + hi.y) / 2), floor(lo.z));
     if (norm(Vec(origin.x, origin.y)) < 1000 && fabs(origin.z) < 1000) origin = Vec();
-    for (auto &kv : sc.at) kv.second = kv.second - origin;
-    for (auto &t : sc.tubes) { t.a = t.a - origin; t.b = t.b - origin; }
+    auto shift = [&](Vec &v) { v = v - origin; };
+    for (auto &kv : sc.at) shift(kv.second);
+    for (auto &t : sc.tubes) { shift(t.a); shift(t.b); }
+    for (auto &l : sc.legs) { shift(l.a); shift(l.b); }
+    for (auto &s : sc.splays) { shift(s.a); shift(s.b); }
+    for (auto &k : sc.cuts) { shift(k.left); shift(k.right); shift(k.up); shift(k.down); }
 
-    const double want = c.has("cell") ? c.number("cell", 0) : std::min(0.5, std::max(0.05, norm(hi - lo) / 250));
+    lo = lo - origin; hi = hi - origin;
+    if (natural) for (auto &s : sc.splays) grow(s.b);
+    double want = std::min(0.5, std::max(0.05, norm(hi - lo) / 250));
+    if (natural) want = std::min(0.35, std::max(0.07, norm(hi - lo) / 400));
+    if (c.has("cell")) want = c.number("cell", 0);
     if (!(want >= 0.01 && want <= 10)) return c.fail("--cell is between 0.01 and 10 metres", USAGE_ERROR);
+    Chambers chambers;
     Field field;
-    field.build(sc.tubes, want);
-    if (c.has("cell") && field.cell > want * 1.01) c.out.diags.push_back({"warning", "", "The cave is too large for that grid; " + num(field.cell, 2) + " m is used", 0, 0});
-    long features = 0;
-    if (c.has("features") && (code = addFeatures(c, c.get("features"), r, sc, field, features))) return code;
-    std::vector<Vec> p;
-    std::vector<uint32_t> t;
-    field.mesh(p, t);
-    if (t.empty()) return c.fail("the passage is too small for the grid; use a smaller --cell", FAILURE);
-
-    std::vector<Vec> normal(p.size());
+    long features = 0, stalactites = 0, others = 0;
+    std::vector<uint32_t> *surface = nullptr;
     double volume = 0, area = 0;
-    lo = hi = p[0];
-    for (auto &q : p) { lo = Vec(std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z)); hi = Vec(std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)); }
-    std::unordered_map<uint64_t, int> edges;
-    for (size_t i = 0; i < t.size(); i += 3) {
-        const Vec &a = p[t[i]], &b = p[t[i + 1]], &d = p[t[i + 2]];
-        Vec n = cross(b - a, d - a);
-        volume += dot(a, cross(b, d)) / 6;
-        area += norm(n) / 2;
-        for (int k = 0; k < 3; k++) { normal[t[i + k]] = normal[t[i + k]] + n; edges[(uint64_t)t[i + k] << 32 | t[i + (k + 1) % 3]]++; }
-    }
     bool closed = true;
-    for (auto &e : edges) { auto o = edges.find(e.first << 32 | e.first >> 32); closed &= o != edges.end() && o->second == e.second; }
-    for (auto &n : normal) { double l = norm(n); n = l > 0 ? n * (1 / l) : Vec(0, 0, 1); }
+    if (walls) {
+        if (natural) naturalShape(sc, look, chambers);
+        field.build(sc.tubes, want, natural ? &look : nullptr);
+        if (natural) openSight(sc, field);
+        if (c.has("cell") && field.cell > want * 1.01) c.out.diags.push_back({"warning", "", "The cave is too large for that grid; " + num(field.cell, 2) + " m is used", 0, 0});
+        if (c.has("features") && (code = addFeatures(c, c.get("features"), r, sc, field, features))) return code;
+        model.meshes.emplace_back();
+        model.meshes[0].name = "Passage";
+        auto &p = model.meshes[0].p;
+        auto &t = model.meshes[0].t;
+        field.mesh(p, t);
+        if (natural && !features) dropBubbles(model.meshes[0]);
+        if (t.empty()) return c.fail("the passage is too small for the grid; use a smaller --cell", FAILURE);
+        if (natural && density != "none") {
+            const auto all = formations(sc, field, model.meshes[0], density == "few" ? 0.25 : 1.2, look.seed);
+            for (auto &f : all) (f.kind == Formation::STALACTITE ? stalactites : others)++;
+            if (ext == "stl") {   // printed in one piece
+                long thin = 0;
+                for (auto &f : all) {
+                    if (f.radius < 1.2 * field.cell) { thin++; continue; }
+                    const double w = 2 * f.radius, h = f.kind == Formation::BOULDER ? w : f.height, over = f.kind == Formation::BOULDER ? w : 0.5 * f.radius + 0.3;
+                    const bool down = f.kind == Formation::STALACTITE;
+                    field.remove([&](const Vec &q) { return f.solid(q); }, f.base - Vec(w, w, down ? h : over), f.base + Vec(w, w, down ? over : h));
+                }
+                if (thin) c.out.diags.push_back({"info", "", str(thin) + " formations are too thin for the grid and left out; a smaller --cell keeps more", 0, 0});
+                p.clear(); t.clear();
+                field.mesh(p, t);
+            }
+            else if (!all.empty()) {
+                Mesh m;
+                m.name = "Formations (invented)";
+                m.calcite = true;
+                for (auto &f : all) addMesh(f, f.kind == Formation::BOULDER ? 0 : 0.6 * f.radius + field.cell, m);
+                model.meshes.push_back(std::move(m));
+            }
+        }
+        Mesh &m = model.meshes[0];
+        surface = &m.t;
+        m.normal.resize(m.p.size());
+        lo = hi = m.p[0];
+        for (auto &q : m.p) grow(q);
+        std::unordered_map<uint64_t, int> edges;
+        for (size_t i = 0; i < m.t.size(); i += 3) {
+            const Vec &a = m.p[m.t[i]], &b = m.p[m.t[i + 1]], &d = m.p[m.t[i + 2]];
+            const Vec n = cross(b - a, d - a);
+            volume += dot(a, cross(b, d)) / 6;
+            area += norm(n) / 2;
+            for (int k = 0; k < 3; k++) { m.normal[m.t[i + k]] = m.normal[m.t[i + k]] + n; edges[(uint64_t)m.t[i + k] << 32 | m.t[i + (k + 1) % 3]]++; }
+        }
+        for (auto &e : edges) { auto o = edges.find(e.first << 32 | e.first >> 32); closed &= o != edges.end() && o->second == e.second; }
+        for (auto &n : m.normal) { const double l = norm(n); n = l > 0 ? n * (1 / l) : Vec(0, 0, 1); }
+        for (size_t i = 0; i < m.p.size(); i++) {
+            double rgb[3];
+            if (natural) rockColor(m.p[i], m.normal[i], look.seed, rgb);
+            else {   // blue at the bottom, over green, to warm at the top
+                static const double ramp[5][3] = {{0.13, 0.22, 0.45}, {0.15, 0.45, 0.60}, {0.40, 0.65, 0.50}, {0.85, 0.72, 0.42}, {0.80, 0.45, 0.28}};
+                const double h = hi.z > lo.z ? (m.p[i].z - lo.z) / (hi.z - lo.z) * 4 : 0;
+                const int k = std::min(3, (int)h);
+                for (int n = 0; n < 3; n++) rgb[n] = ramp[k][n] + (ramp[k + 1][n] - ramp[k][n]) * (h - k);
+            }
+            for (double v : rgb) m.rgb.push_back((float)v);
+        }
+        for (size_t k = 1; k < model.meshes.size(); k++) for (auto &q : model.meshes[k].p) grow(q);
+    }
+    for (auto &s : sc.splays) grow(s.b);
+    model.natural = natural && walls;
+    model.origin = origin; model.lo = lo; model.hi = hi;
+    for (auto &l : sc.legs) { model.lines.push_back({l.a, l.b}); model.length += norm(l.b - l.a); }
+    for (auto &s : sc.splays) model.splays.push_back({s.a, s.b});
+    for (auto &kv : sc.at) {
+        model.stations.push_back({text(stationName(r, kv.first)), kv.second});
+        Vec best = kv.second;
+        auto around = [&](const Vec &p) {   // the way to the nearest wall, up to 2 m
+            for (double d = 0; d < 2; d += 0.1) for (int i = 0; i < 8; i++) if (field.exact(p + Vec(d * cos(i * M_PI / 4), d * sin(i * M_PI / 4))) >= 0) return d;
+            return 2.0;
+        };
+        double room = walls ? around(best) : 0;
+        for (auto &k : sc.cuts) if (k.station == kv.first) {
+            const Vec middle = k.left * 0.35 + k.right * 0.35 + k.up * 0.2 + k.down * 0.1, d = middle - kv.second;
+            for (double s : {0.25, 0.5, 0.75, 1.0}) { const Vec p = kv.second + d * s; if (field.exact(p) >= 0) break; const double v = around(p); if (v > room) { room = v; best = p; } }
+        }
+        model.stand.push_back(best);
+    }
 
     std::string data;
-    auto shade = [&](const Vec &q, double *rgb) {   // blue at the bottom, over green, to warm at the top
-        static const double ramp[5][3] = {{0.13, 0.22, 0.45}, {0.15, 0.45, 0.60}, {0.40, 0.65, 0.50}, {0.85, 0.72, 0.42}, {0.80, 0.45, 0.28}};
-        double h = hi.z > lo.z ? (q.z - lo.z) / (hi.z - lo.z) * 4 : 0;
-        int i = std::min(3, (int)h);
-        for (int k = 0; k < 3; k++) rgb[k] = ramp[i][k] + (ramp[i + 1][k] - ramp[i][k]) * (h - i);
-    };
-    const std::string title = text(c.branch->title);
     if (ext == "stl") {
+        const Mesh &m = model.meshes[0];
         char head[80] = "wallsc";
         data.assign(head, 80);
-        put32(data, (uint32_t)(t.size() / 3));
+        put32(data, (uint32_t)(m.t.size() / 3));
         const double k = scale ? 1000 / scale : 1;
-        for (size_t i = 0; i < t.size(); i += 3) {
-            Vec n = cross(p[t[i + 1]] - p[t[i]], p[t[i + 2]] - p[t[i]]);
+        for (size_t i = 0; i < m.t.size(); i += 3) {
+            Vec n = cross(m.p[m.t[i + 1]] - m.p[m.t[i]], m.p[m.t[i + 2]] - m.p[m.t[i]]);
             double l = norm(n);
             if (l > 0) n = n * (1 / l);
             putf(data, n.x); putf(data, n.y); putf(data, n.z);
-            for (int m = 0; m < 3; m++) { const Vec &q = p[t[i + m]]; putf(data, q.x * k); putf(data, q.y * k); putf(data, q.z * k); }
+            for (int j = 0; j < 3; j++) { const Vec &q = m.p[m.t[i + j]]; putf(data, q.x * k); putf(data, q.y * k); putf(data, q.z * k); }
             data.append(2, '\0');
         }
         if (scale) { Vec s = (hi - lo) * k; c.out.summary.push_back({"printed_size_mm", quoted(num(s.x, 0) + " x " + num(s.y, 0) + " x " + num(s.z, 0))}); }
     }
     else if (ext == "obj") {
-        data = "# " + title + " - x east, y north, z up, metres\no Passage\n";
+        data = "# " + model.title + " - x east, y north, z up, metres\n";
         char b[160];
-        for (size_t i = 0; i < p.size(); i++) { double rgb[3]; shade(p[i], rgb); snprintf(b, sizeof(b), "v %.3f %.3f %.3f %.3f %.3f %.3f\n", p[i].x, p[i].y, p[i].z, rgb[0], rgb[1], rgb[2]); data += b; }
-        for (auto &n : normal) { snprintf(b, sizeof(b), "vn %.3f %.3f %.3f\n", n.x, n.y, n.z); data += b; }
-        for (size_t i = 0; i < t.size(); i += 3) { snprintf(b, sizeof(b), "f %u//%u %u//%u %u//%u\n", t[i] + 1, t[i] + 1, t[i + 1] + 1, t[i + 1] + 1, t[i + 2] + 1, t[i + 2] + 1); data += b; }
+        size_t base = 1;
+        for (auto &m : model.meshes) {
+            data += "o " + m.name + "\n";
+            for (size_t i = 0; i < m.p.size(); i++) { snprintf(b, sizeof(b), "v %.3f %.3f %.3f %.3f %.3f %.3f\n", m.p[i].x, m.p[i].y, m.p[i].z, m.rgb[3 * i], m.rgb[3 * i + 1], m.rgb[3 * i + 2]); data += b; }
+            for (auto &n : m.normal) { snprintf(b, sizeof(b), "vn %.3f %.3f %.3f\n", n.x, n.y, n.z); data += b; }
+            for (size_t i = 0; i < m.t.size(); i += 3) { const unsigned x = m.t[i] + base, y = m.t[i + 1] + base, z = m.t[i + 2] + base; snprintf(b, sizeof(b), "f %u//%u %u//%u %u//%u\n", x, x, y, y, z, z); data += b; }
+            base += m.p.size();
+        }
         data += "o Centerline\n";
         std::map<long, size_t> index;
-        for (auto &kv : sc.at) { index[kv.first] = p.size() + index.size() + 1; snprintf(b, sizeof(b), "v %.3f %.3f %.3f\n", kv.second.x, kv.second.y, kv.second.z); data += b; }
+        for (auto &kv : sc.at) { index[kv.first] = base + index.size(); snprintf(b, sizeof(b), "v %.3f %.3f %.3f\n", kv.second.x, kv.second.y, kv.second.z); data += b; }
         for (auto &l : sc.legs) { snprintf(b, sizeof(b), "l %u %u\n", (unsigned)index[l.from], (unsigned)index[l.to]); data += b; }
     }
-    else {   // glTF: y up, x east, z south
-        std::string bin;
-        std::vector<std::pair<size_t, size_t>> views;
-        auto view = [&](const std::function<void()> &fill) { size_t a = bin.size(); fill(); views.push_back({a, bin.size() - a}); };
-        view([&] { for (auto &q : p) { putf(bin, q.x); putf(bin, q.z); putf(bin, -q.y); } });
-        view([&] { for (auto &q : normal) { putf(bin, q.x); putf(bin, q.z); putf(bin, -q.y); } });
-        view([&] { for (auto &q : p) { double rgb[3]; shade(q, rgb); for (double v : rgb) putf(bin, v); } });
-        view([&] { for (uint32_t i : t) put32(bin, i); });
-        Vec a(1e9, 1e9, 1e9), b(-1e9, -1e9, -1e9);
-        view([&] { for (auto &l : sc.legs) for (const Vec &q : {l.a - origin, l.b - origin}) {
-            Vec g(q.x, q.z, -q.y);
-            a = Vec(std::min(a.x, g.x), std::min(a.y, g.y), std::min(a.z, g.z)); b = Vec(std::max(b.x, g.x), std::max(b.y, g.y), std::max(b.z, g.z));
-            putf(bin, g.x); putf(bin, g.y); putf(bin, g.z);
-        } });
-        auto vec = [](const Vec &v) { return "[" + f6(v.x) + "," + f6(v.y) + "," + f6(v.z) + "]"; };
-        std::string nodes, kids;
-        nodes = "{\"name\":\"Passage\",\"mesh\":0},{\"name\":\"Centerline\",\"mesh\":1}";
-        size_t n = 2;
-        for (auto &kv : sc.at) {
-            nodes += ",{\"name\":" + quoted("Station " + text(stationName(r, kv.first))) + ",\"translation\":" + vec(Vec(kv.second.x, kv.second.z, -kv.second.y)) + "}";
-            kids += (kids.empty() ? "" : ",") + str((long)n++);
-        }
-        std::string js = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"wallsc\",\"extras\":{\"origin_east_north_up\":" +
-            ("[" + num(origin.x) + "," + num(origin.y) + "," + num(origin.z) + "]") + "}},\"scene\":0,\"scenes\":[{\"name\":" + quoted(title) + ",\"nodes\":[0,1," + str((long)n) + "]}],\"nodes\":[" +
-            nodes + ",{\"name\":\"Stations\",\"children\":[" + kids + "]}],\"materials\":[{\"name\":\"Rock\",\"doubleSided\":true,\"pbrMetallicRoughness\":{\"metallicFactor\":0,\"roughnessFactor\":0.9}},"
-            "{\"name\":\"Line\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.8,0.1,0.1,1],\"metallicFactor\":0}}],\"meshes\":["
-            "{\"name\":\"Passage\",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"COLOR_0\":2},\"indices\":3,\"material\":0}]},"
-            "{\"name\":\"Centerline\",\"primitives\":[{\"attributes\":{\"POSITION\":4},\"mode\":1,\"material\":1}]}],\"accessors\":[";
-        auto acc = [&](int v, int type, size_t count, const char *shape, const std::string &extra) {
-            js += (v ? "," : "") + std::string("{\"bufferView\":") + str(v) + ",\"componentType\":" + str(type) + ",\"count\":" + str((long)count) + ",\"type\":\"" + shape + "\"" + extra + "}";
-        };
-        // Exact single precision bounds, as the format requires.
-        auto bounds = [&](size_t from, size_t count) {
-            float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, q[3];
-            for (size_t i = 0; i < count; i++) { memcpy(q, bin.data() + from + 12 * i, 12); for (int k = 0; k < 3; k++) { mn[k] = std::min(mn[k], q[k]); mx[k] = std::max(mx[k], q[k]); } }
-            char s[200];
-            snprintf(s, sizeof(s), ",\"min\":[%.9g,%.9g,%.9g],\"max\":[%.9g,%.9g,%.9g]", mn[0], mn[1], mn[2], mx[0], mx[1], mx[2]);
-            return std::string(s);
-        };
-        acc(0, 5126, p.size(), "VEC3", bounds(views[0].first, p.size()));
-        acc(1, 5126, p.size(), "VEC3", "");
-        acc(2, 5126, p.size(), "VEC3", "");
-        acc(3, 5125, t.size(), "SCALAR", "");
-        acc(4, 5126, sc.legs.size() * 2, "VEC3", bounds(views[4].first, sc.legs.size() * 2));
-        js += "],\"bufferViews\":[";
-        for (size_t i = 0; i < views.size(); i++) js += (i ? "," : "") + std::string("{\"buffer\":0,\"byteOffset\":") + str((long)views[i].first) + ",\"byteLength\":" + str((long)views[i].second) + ",\"target\":" + (i == 3 ? "34963" : "34962") + "}";
-        js += "],\"buffers\":[{\"byteLength\":" + str((long)bin.size()) + "}]}";
-        while (js.size() % 4) js += ' ';
-        data = "glTF";
-        put32(data, 2);
-        put32(data, (uint32_t)(28 + js.size() + bin.size()));
-        put32(data, (uint32_t)js.size());
-        data += "JSON" + js;
-        put32(data, (uint32_t)bin.size());
-        data += std::string("BIN\0", 4) + bin;
-    }
+    else data = ext == "html" ? page(model, lang) : glb(model);
     FILE *f = fopen(path.c_str(), "wb");
     if (!f) return c.fail("cannot create " + path, FAILURE);
     bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
     if (fclose(f) || !ok) return c.fail("cannot write " + path, FAILURE);
 
-    if (!sc.assumed.empty()) {
+    if (walls && !sc.assumed.empty()) {
         std::string m = "Passage dimensions nobody measured were taken from neighbouring stations:";
         for (size_t i = 0; i < sc.assumed.size() && i < 12; i++) m += " " + text(stationName(r, sc.assumed[i]));
         if (sc.assumed.size() > 12) m += " and " + str((long)sc.assumed.size() - 12) + " more";
@@ -243,13 +398,31 @@ int cmdModel(Command &c)
     }
     auto add = [&](const char *k, const std::string &v) { c.out.summary.push_back({k, v}); };
     add("file", quoted(path));
-    add("triangles", str((long)(t.size() / 3)));
-    add("closed_surface", closed ? "true" : "false");
-    add("cell_m", num(field.cell, 3));
-    add("volume_m3_estimate", num(volume, 1));
-    add("wall_area_m2_estimate", num(area, 1));
+    if (walls) {
+        add("triangles", str((long)(surface->size() / 3)));
+        add("closed_surface", closed ? "true" : "false");
+        add("cell_m", num(field.cell, 3));
+        add("volume_m3_estimate", num(volume, 1));
+        add("wall_area_m2_estimate", num(area, 1));
+    }
     add("size_m", quoted(num(hi.x - lo.x, 1) + " x " + num(hi.y - lo.y, 1) + " x " + num(hi.z - lo.z, 1)));
     add("origin", quoted(num(origin.x) + "," + num(origin.y) + "," + num(origin.z)));
+    if (walls) {   // does the wall go through the points that were measured?
+        long points = 0, on = 0, inside = 0;
+        auto test = [&](const Vec &p) { const double v = field.exact(p), tolerance = std::max(0.25, field.cell); points++; if (fabs(v) <= tolerance) on++; else if (v < 0) inside++; };
+        for (auto &k : sc.cuts) { const Vec *p[4] = {&k.left, &k.right, &k.up, &k.down}; for (int i = 0; i < 4; i++) if (k.has[i]) test(*p[i]); }
+        for (auto &s : sc.splays) test(s.b);
+        add("measured_wall_points", str(points));
+        add("points_on_the_wall", str(on));
+        add("points_inside_a_wider_part", str(inside));
+        add("points_missed", str(points - on - inside));
+    }
     if (features) add("features", str(features));
+    if (natural && walls) {
+        add("chambers_from_wall_shots", str((long)chambers.rooms.size()));
+        add("invented_stalactites", str(stalactites));
+        add("invented_other_formations", str(others));
+        c.out.diags.push_back({"info", "", "With --natural the walls between measured points and all formations are invented; do not take them for survey results", 0, 0});
+    }
     return OK;
 }
