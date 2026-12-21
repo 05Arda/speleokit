@@ -1,6 +1,6 @@
 ---
 name: speleokit
-description: Turn cave survey notes into maps, 3D models and Google Earth files with the speleokit command. Use for cave surveys (mağara ölçümü, haritalandırma), notebook photos with From/To, azimuth, clino and LRUD readings, Walls projects (.wpj, .srv), cave map sheets (template sheets, new templates on request), cross sections, cave formations on a map, or placing a cave on Google Earth.
+description: Turn cave survey notes into maps, 3D models and Google Earth files with the speleokit command. Use for cave surveys and cave mapping, in any language, notebook photos with From/To, azimuth, clino and LRUD readings, Walls projects (.wpj, .srv), cave map sheets (template sheets, new templates on request), cross sections, cave formations on a map, or placing a cave on Google Earth.
 ---
 
 # speleokit

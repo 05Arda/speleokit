@@ -104,6 +104,9 @@ PY
 $W map m.wpj up0.svg --format plain --page A4-portrait --cuts none 2>&1 | grep '^scale' > up0.txt
 $W map m.wpj up1.svg --format plain --page A4-portrait 2>&1 | grep '^scale' > up1.txt
 ok upright 0 'scale' sh -c 'a=$(sed "s/.*://" up0.txt); b=$(sed "s/.*://" up1.txt); [ $((2 * b)) -le $((3 * a)) ] && cat up1.txt'
+# The title block keys have English names too
+printf 'name = Deep Cave\nprovince = Antalya\nnorth = magnetic\nentrance = 0\nwatermark = DRAFT\n' > en.txt
+ok english-keys 0 'DEEP CAVE' sh -c "$W map m.wpj en.svg --format plain --antet en.txt >/dev/null 2>&1; cat en.svg"
 # A template file changes one of the two layouts
 printf 'base = plain   # a comment\nink = #102030\nhide = watermark, north\nnote = Deneme satiri\nrename Açıklamalar = Lejant\nrename Uzunluk = Toplam boy\nfiligran = TASLAK\nwall-width = 2\ncolumn = left\n' > my.sheet
 $W map m.wpj t0.svg --format plain >/dev/null 2>&1

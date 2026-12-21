@@ -20,8 +20,8 @@ base = plain                  # plain or framed (required)
 
 # Title block values, the same keys as in --antet (logo: relative to this file)
 # logo = logo.svg
-# filigran = DRAFT
-# cizenler = A. B.
+# watermark = DRAFT
+# drawnby = A. B.
 
 # Choices of the map command
 # page = A3

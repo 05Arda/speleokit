@@ -34,7 +34,7 @@ Render and look at every sheet before you hand it over.
   geographic or grid), legend, plan and section, cross sections with their places marked on the plan. `framed` adds coordinates with their datum,
   survey grade and archive number. What is blank is listed in the output: ask for it, never fill it in yourself.
 - **Against the notebook**: left and right not swapped, no compass reading turned by 180 degrees, LRUDs at the right station, units (cm or m) right,
-  every note's formation there, names of places (`Daralma`, `Alçak`) there.
+  every note's formation there, names of places there.
 - **Told to the user**: walls between stations and cross sections without a drawing are estimates; which facts are assumed; which parts you guessed.
 
 ### Rules of the field, when the user asks or a page is unclear
@@ -145,26 +145,29 @@ cannot do that). `--scale 1:200 --page A3` fix the scale and paper; otherwise th
 
 A black and white sheet, always in Turkish, with fixed places: title on top; plan, cross sections and
 long section on the left, with north and scale in the upper right corner of the plan (the drawing makes room for them); on the right only
-AÇIKLAMALAR (legend), antet (title block) and archive number.
+legend, title block and archive number.
 In a deep cave the long section stands beside the plan. A4 to A0, landscape. `--antet` is a text file; every line is optional:
 
-    Ad = Örnek Mağarası
-    İli = Antalya
-    İlçesi = İbradı
-    Köyü = Ürünlü
-    Pafta = O27-a1
-    Ölçüm tarihi = 10.05.2026
-    Ölçüm yapanlar = A. Yılmaz, B. Kaya
-    Çizenler = B. Kaya
+    name = Example Cave
+    province = Antalya
+    district = Ibradi
+    village = Urunlu
+    mapsheet = O27-a1
+    date = 10.05.2026
+    surveyors = A. Yilmaz, B. Kaya
+    drawnby = B. Kaya
     X = 4105230              # from the project if it is georeferenced, or the fact coordinates, if the entrance is known; X is the northing
     Y = 372110
     Z = 812 m
     Datum = ED50
-    Giriş = 0                # entrance station: height 0 of all depths
-    Ana kol sonu = 27        # station at the end of the main passage
-    Arşiv no = 00001
+    entrance = 0             # entrance station: height 0 of all depths
+    mainend = 27             # station at the end of the main passage
+    archive = 00001
     BCRA = 4D
-    Kuzey = manyetik         # manyetik (mK), cografi (K) or grid (gK)
+    north = magnetic         # magnetic (mK), true (K) or grid (gK)
+
+The keys also have Turkish names, which `fact "sheet KEY"` uses: ad il ilce koy pafta tarih olcenler cizenler giris anakolsonu arsiv kuzey.
+The words printed on the sheet are Turkish; write names with their Turkish letters.
 
 - Unknown fields stay blank and are listed in the output.
   **Ask the user for them; never invent a place, coordinate, archive number or name.**
@@ -182,8 +185,8 @@ The same content as `--format framed` and the same options, without any frames: 
 drawing, coordinates, scale with north, and legend; a watermark across the page. Portrait or landscape, A4 if the scale stays at 1:500 or larger, else A3.
 `--antet` takes several files: keep what never changes in one of them, and what belongs to the cave in another. Two more keys:
 
-    Logo = logo.svg          # SVG, PNG or JPEG, relative to this file
-    Filigran = EKİP          # watermark
+    logo = logo.svg          # SVG, PNG or JPEG, relative to this file
+    watermark = TEAM         # watermark
 
 - Lines nobody filled in are left out. Shots that go down 5 m or more almost vertically are marked `M 20` on the section: that is the length of the drop
   between two stations, not of the rope.
@@ -204,8 +207,8 @@ show it. Keep it next to the project; several may exist side by side.
 | "no watermark / north arrow / legend" | `hide = watermark, north, legend` |
 | "scale above the text" (plain) | `order = scale, logo, info` |
 | "add a line: ..." (plain) | `note = ...` |
-| "call the legend Lejant" | `rename Açıklamalar = Lejant` |
-| "our logo and name on every sheet" | `logo = logo.svg`, `filigran = NAME` |
+| "call the legend Key" | `rename Açıklamalar = Key` (the old word exactly as printed on the sheet) |
+| "our logo and name on every sheet" | `logo = logo.svg`, `watermark = NAME` |
 | "always A3, every section" | `page = A3`, `cuts = all` |
 
 A template cannot move blocks freely, draw new boxes or add table cells: say so, and that it needs a change in `src/sheet.cpp`.
@@ -238,7 +241,7 @@ the survey notes for it. `facts PROJECT` lists them.
 | "The entrance is station 0" | `entrance 0` |
 | "The entrance is at 37.6381 N, 31.4022 E, 812 m" | `coordinates "37.6381 31.4022 812"` (WGS 84); of another station: `"17 37.6381 31.4022"` |
 | "By *baba* we mean a very big one" | `"word baba" big` |
-| "*Beyaz baba* is a stalagmite", "*çıkıntı* means nothing special" | `"word beyaz baba" stalagmite`, `"word cikinti" nothing` |
+| "*beyaz baba* is a stalagmite", "*cikinti* means nothing special" | `"word beyaz baba" stalagmite`, `"word cikinti" nothing` |
 | "There is a stalagmite at c2 too" | `"formation c2 stalagmite" yes` |
 | "There is no guano at c2" | `"formation c2 guano" hide` |
 | "The stalagmite at c2 is 3 m high, half a metre east and one metre south of the station" | `"formation c2 stalagmite" "height 3 at 0.5,-1"` |

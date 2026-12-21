@@ -32,9 +32,9 @@ static std::string upper(const std::string &s)   // Turkish capitals
     return o;
 }
 
-static const struct { const char *key, *also; } antetNames[] = {{"ad", "adi magara magaraadi baslik"}, {"il", "ili"}, {"ilce", "ilcesi"}, {"koy", "koyu mahalle mevki"}, {"pafta", "paftano paftavekadastrono"},
-    {"tarih", "olcumtarihi"}, {"olcenler", "olcumyapanlar ekip"}, {"cizenler", "cizen cizim"}, {"x", ""}, {"y", ""}, {"z", "rakim"}, {"datum", ""}, {"arsiv", "arsivno"}, {"bcra", ""},
-    {"giris", "girisistasyonu"}, {"anakolsonu", ""}, {"kuzey", ""}, {"uzunluk", "toplamuzunluk"}, {"logo", ""}, {"filigran", ""}};
+static const struct { const char *key, *also; } antetNames[] = {{"ad", "adi magara magaraadi baslik name"}, {"il", "ili province"}, {"ilce", "ilcesi district"}, {"koy", "koyu mahalle mevki village"}, {"pafta", "paftano paftavekadastrono mapsheet"},
+    {"tarih", "olcumtarihi date surveydate"}, {"olcenler", "olcumyapanlar ekip surveyors team"}, {"cizenler", "cizen cizim drawnby"}, {"x", ""}, {"y", ""}, {"z", "rakim elevation"}, {"datum", ""}, {"arsiv", "arsivno archive"}, {"bcra", "grade"},
+    {"giris", "girisistasyonu entrance"}, {"anakolsonu", "mainend"}, {"kuzey", "north"}, {"uzunluk", "toplamuzunluk length"}, {"logo", ""}, {"filigran", "watermark"}};
 std::string antetKey(const std::string &name)
 {
     const std::string k = fold(name);
@@ -85,7 +85,9 @@ int readAntet(Command &c, Antet &a)
         }
     }
     const std::string north = fold(a.get("kuzey"));
-    if (!north.empty() && north != "manyetik" && north != "cografi" && north != "grid") return c.fail("kuzey is manyetik, cografi or grid", USAGE_ERROR);
+    if (north == "magnetic") a.v["kuzey"] = "manyetik";
+    else if (north == "true" || north == "geographic") a.v["kuzey"] = "cografi";
+    else if (!north.empty() && north != "manyetik" && north != "cografi" && north != "grid") return c.fail("north (kuzey) is magnetic, true or grid", USAGE_ERROR);
     for (auto &o : {std::make_pair("title", "ad"), std::make_pair("date", "tarih"), std::make_pair("team", "olcenler"), std::make_pair("zero", "giris")}) if (c.has(o.first)) { a.v[o.second] = c.get(o.first); from.erase(o.second); }
     for (auto &f : from) usedSetting(c, *f.second);
     return OK;
