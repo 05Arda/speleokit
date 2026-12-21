@@ -22,7 +22,7 @@ bool isDrawing(const std::string &path) { return endsWith(path, ".pdf") || endsW
 
 static int run(const std::vector<std::string> &args, std::string &errors)   // the exit code, or -1 if it cannot be started
 {
-    char log[] = "/tmp/wallsc-err-XXXXXX";
+    char log[] = "/tmp/speleokit-err-XXXXXX";
     int fd = mkstemp(log);
     std::vector<char *> argv;
     for (auto &a : args) argv.push_back((char *)a.c_str());
@@ -51,7 +51,7 @@ struct Temp {   // files that disappear again
     std::string write(const std::string &dir, const std::string &data, const char *ext)
     {
         for (const std::string &d : {dir, std::string("/tmp")}) {
-            std::string name = d + "/.wallsc-XXXXXX" + ext;
+            std::string name = d + "/.speleokit-XXXXXX" + ext;
             int fd = mkstemps(&name[0], strlen(ext));
             if (fd < 0) continue;
             names.push_back(name);
@@ -508,7 +508,7 @@ int cmdRender(Command &c)
         int code = writeDrawing(c, svg, dir, pdf);
         if (code) return code;
     }
-    std::vector<std::string> args{"lp", "-s", "-n", str(copies), "-o", "print-scaling=none", "-t", "wallsc"};   // never scaled: the map would lose its scale
+    std::vector<std::string> args{"lp", "-s", "-n", str(copies), "-o", "print-scaling=none", "-t", "speleokit"};   // never scaled: the map would lose its scale
     if (c.has("printer")) { args.push_back("-d"); args.push_back(c.get("printer")); }
     args.push_back("--");
     args.push_back(pdf);

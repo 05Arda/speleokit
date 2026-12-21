@@ -1,9 +1,9 @@
-# wallsc: guide for LLM agents
+# speleokit: guide for LLM agents
 
-`wallsc` is the Walls cave survey program without its windows: it compiles projects (`.wpj` + `.srv`), reports,
-exports, imports and edits them, using the original Walls source code.
+`speleokit` takes a cave survey from the notebook to the map and the 3D model. Its projects are Walls projects (`.wpj` + `.srv`), and the
+original Walls source code does the calculation. The older name of the command is `wallsc`.
 
-    wallsc COMMAND PROJECT.wpj [ARGUMENTS] [OPTIONS]      wallsc help COMMAND lists the options
+    speleokit COMMAND PROJECT.wpj [ARGUMENTS] [OPTIONS]      speleokit help COMMAND lists the options
 
 Pass `--json` when you parse the output. Pass `--encoding cp1254` for Turkish projects (default cp1252).
 Envelope: `{schema_version, command, ok, exit_code, project, summary, diagnostics[], data{}}`.
@@ -29,17 +29,17 @@ The usual job: photos of notebook pages in, a map sheet and a 3D model out.
      surveyors about those, do not guess silently.
    - Names: `0, 1, 2` is the main passage, `1a` or `13A1, 13A2` branches off at 1 or 13.
    - Notebooks usually hold centimetres: then give `--units cm`.
-2. **Enter it**: `wallsc new cave.wpj "Cave"`, then
-   `wallsc enter cave.wpj PAGE1 page1.csv --units cm --date 2026-01-31 --team "A, B"`. Read the warnings, compare the preview with
+2. **Enter it**: `speleokit new cave.wpj "Cave"`, then
+   `speleokit enter cave.wpj PAGE1 page1.csv --units cm --date 2026-01-31 --team "A, B"`. Read the warnings, compare the preview with
    the photo line by line, then repeat with `--write`. One survey per page or team; stations of the same name join.
    - The page should say where and how LRUDs were measured. Defaults: at the To station (`--lrud-at to`), along the bisector
      (`--lrud-axis bisector`). Otherwise `--lrud-at from`, `--lrud-axis shot`.
    - Teams that reuse station names need `--prefix K1`; the shared station is then written `K1:17` in the other table.
-   - North: `wallsc declination LAT LON DATE` gives the value for `--decl`.
+   - North: `speleokit declination LAT LON DATE` gives the value for `--decl`.
 3. **Check it**: `check`, `loops` if there are any, and the shape in `map`. Frequent mistakes: left and right swapped, compass turned by
    180 degrees, LRUDs assigned to the wrong station.
 4. **Trace the sketch** into a text file (below) and draw the sheet:
-   `wallsc map cave.wpj cave.svg --lang tr --place "..." --date ... --team "..." --sketch sketch.txt --symbols DIR`.
+   `speleokit map cave.wpj cave.svg --lang tr --place "..." --date ... --team "..." --sketch sketch.txt --symbols DIR`.
    Render it (`rsvg-convert -w 1600 cave.svg -o cave.png`), look at it next to the photo, and correct.
 5. **PDF, PNG or paper**: `map` also writes `.pdf`, `.png`, `.eps` and `.emf`. For a sheet finished in Affinity, export it there as SVG and use
    `render` (below).
@@ -70,10 +70,10 @@ cannot do that). `--scale 1:200 --page A3` fix the scale and paper; otherwise th
 
 ### 3D model
 
-    wallsc model cave.wpj cave.html [--lang tr]                   # one file, opens in any browser; click a station to go inside
-    wallsc model cave.3d cave.html                                # a Survex file; without LRUDs in it only the line
-    wallsc model cave.wpj cave.glb [--features features.txt]      # Blender, web viewers; also .obj
-    wallsc model cave.wpj cave.stl --scale 1:200                  # 3D printing, millimetres
+    speleokit model cave.wpj cave.html [--lang tr]                   # one file, opens in any browser; click a station to go inside
+    speleokit model cave.3d cave.html                                # a Survex file; without LRUDs in it only the line
+    speleokit model cave.wpj cave.glb [--features features.txt]      # Blender, web viewers; also .obj
+    speleokit model cave.wpj cave.stl --scale 1:200                  # 3D printing, millimetres
 
 A closed surface around the shots, LRUDs and wall shots, coloured by height. In the .glb every station is a named empty (`Station 1a`), so more
 can be modelled in Blender at the right place. `--features` adds what the photos or sketch show, one per line: `KIND STATION EAST,NORTH SIZE...`
@@ -118,18 +118,18 @@ VRML to a part of the result. `--float 12,15v` answers "what if these traverses 
 
 ## Convert
 
-    wallsc export P.wpj svg map.svg [--view 0] [--width 300] [--layers +prefixes,-grid] [--color vectors=FF0000]
-    wallsc export P.wpj svg map.svg --merge drawing.svg --adjustable     # walls drawn in an SVG editor follow the survey
-    wallsc export P.wpj svg side.svg --profile [--view 40]               # from the side, looking towards 40 degrees
-    wallsc export P.wpj svg map.svg --gradient depth|date|error          # also for shp; the output gives the range and its colors
-    wallsc export P.wpj pdf|png|emf|eps map.pdf [options of svg]         # or: map P.wpj sheet.pdf
-    wallsc render any.svg out.pdf|.png|.emf|.eps [--dpi 300] [--tile A4 --overlap 20]
-    wallsc print sheet.svg|.pdf [--tile A4] [--printer NAME] [--copies 2]
-    wallsc export P.wpj shp out/cave [--types vectors,stations,notes,flags,walls] [--latlon]
-    wallsc export P.wpj wrl cave.wrl          # 3D model
-    wallsc export P.wpj sef cave.sef
-    wallsc import cave.sef|cave.mak|cave.dat newdir/cave.wpj             # newdir must be empty or new
-    wallsc import track.gpx|/dev/ttyUSB0 newdir/gps.wpj [--gps waypoints|tracks] [--near CAVE,500]
+    speleokit export P.wpj svg map.svg [--view 0] [--width 300] [--layers +prefixes,-grid] [--color vectors=FF0000]
+    speleokit export P.wpj svg map.svg --merge drawing.svg --adjustable     # walls drawn in an SVG editor follow the survey
+    speleokit export P.wpj svg side.svg --profile [--view 40]               # from the side, looking towards 40 degrees
+    speleokit export P.wpj svg map.svg --gradient depth|date|error          # also for shp; the output gives the range and its colors
+    speleokit export P.wpj pdf|png|emf|eps map.pdf [options of svg]         # or: map P.wpj sheet.pdf
+    speleokit render any.svg out.pdf|.png|.emf|.eps [--dpi 300] [--tile A4 --overlap 20]
+    speleokit print sheet.svg|.pdf [--tile A4] [--printer NAME] [--copies 2]
+    speleokit export P.wpj shp out/cave [--types vectors,stations,notes,flags,walls] [--latlon]
+    speleokit export P.wpj wrl cave.wrl          # 3D model
+    speleokit export P.wpj sef cave.sef
+    speleokit import cave.sef|cave.mak|cave.dat newdir/cave.wpj             # newdir must be empty or new
+    speleokit import track.gpx|/dev/ttyUSB0 newdir/gps.wpj [--gps waypoints|tracks] [--near CAVE,500]
 
 - Existing files are only replaced with `--force`.
 - The colors that Walls saved for the project (`.NTA`) are used unless `--no-style` is given. The default background is black;
@@ -149,18 +149,18 @@ Every command below only shows the change, with the survey compiled before and a
 A timestamped `.bak` is kept next to each changed file. A change that adds survey errors is not written
 (`--no-check` overrides this). Encoding and line ends are preserved.
 
-    wallsc show P.wpj SURVEY [--lines 10-20]
-    wallsc search P.wpj TEXT [SURVEY|BOOK]          # --word --regex --match-case
-    wallsc insert-lines P.wpj SURVEY 12|end "A1<TAB>A2<TAB>10<TAB>45<TAB>-5" ...     # one argument per line, - = stdin
-    wallsc replace-lines P.wpj SURVEY 12-13 "..." --expect "A1"
-    wallsc delete-lines P.wpj SURVEY 12 --expect "A1"
-    wallsc replace P.wpj OLD NEW [SURVEY|BOOK] --word
-    wallsc new P.wpj "Title"
-    wallsc add P.wpj book|survey|file NAME "Title" [--to BOOK] [--after ITEM] [--create]
-    wallsc set P.wpj ITEM title=... name=... path=... options=... state=attached|detached units=feet|meters
+    speleokit show P.wpj SURVEY [--lines 10-20]
+    speleokit search P.wpj TEXT [SURVEY|BOOK]          # --word --regex --match-case
+    speleokit insert-lines P.wpj SURVEY 12|end "A1<TAB>A2<TAB>10<TAB>45<TAB>-5" ...     # one argument per line, - = stdin
+    speleokit replace-lines P.wpj SURVEY 12-13 "..." --expect "A1"
+    speleokit delete-lines P.wpj SURVEY 12 --expect "A1"
+    speleokit replace P.wpj OLD NEW [SURVEY|BOOK] --word
+    speleokit new P.wpj "Title"
+    speleokit add P.wpj book|survey|file NAME "Title" [--to BOOK] [--after ITEM] [--create]
+    speleokit set P.wpj ITEM title=... name=... path=... options=... state=attached|detached units=feet|meters
                           segment=on|off reference=LAT,LON[,ELEV]|none|inherit grid=on|off|inherit dates=on|off|inherit ...
-    wallsc move P.wpj ITEM --to BOOK [--after ITEM]
-    wallsc remove P.wpj ITEM                        # only from the project; files stay
+    speleokit move P.wpj ITEM --to BOOK [--after ITEM]
+    speleokit remove P.wpj ITEM                        # only from the project; files stay
 
 - Find the line of a shot with `shots` or `station`, look at it with `show`, then edit it with `--expect` so that a
   shifted line number cannot hit the wrong shot. The meaning of the columns depends on the `#UNITS` lines above it.
@@ -175,7 +175,7 @@ A timestamped `.bak` is kept next to each changed file. A change that adds surve
 
 ## Reading the results
 
-- "The Walls program gets LRUDs at bisectors wrong here": `wallsc` uses the shot that carries the passage on (0, 1, 2 rather than the branch 1a), or at
+- "The Walls program gets LRUDs at bisectors wrong here": `speleokit` uses the shot that carries the passage on (0, 1, 2 rather than the branch 1a), or at
   the end of a branch the shot itself. Walls takes whatever line comes next, and drops the LRUD if that is a wall shot or a vertical shot. So maps
   drawn in the Walls program differ. To get the same there, add the facing azimuth as fifth value: `<0.2,0.6,4.5,6.1,230>`.
 - `loops`: a large F-ratio marks a traverse that disagrees with the rest of its loop system. `uve_*` is the unit variance

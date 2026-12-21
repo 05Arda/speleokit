@@ -1,6 +1,6 @@
 // Headless front end for the Walls engine: shared types.
-#ifndef WALLSC_APP_H
-#define WALLSC_APP_H
+#ifndef SPELEOKIT_APP_H
+#define SPELEOKIT_APP_H
 
 #include <functional>
 #include <map>

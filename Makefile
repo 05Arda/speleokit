@@ -48,7 +48,7 @@ OBJS = $(ENGINE_C:%=$(B)/c/%.o) $(ENGINE_CXX:%=$(B)/cxx/%.o) $(B)/platform.o $(B
 
 APP = $(addprefix $(B)/app/,project.o engine.o main.o review.o output.o export.o edit.o geo.o shape.o natural.o survex.o map.o model.o render.o gps.o)
 
-$(B)/wallsc: $(APP) $(OBJS)
+$(B)/speleokit: $(APP) $(OBJS)
 	$(CXX) -m32 -static -pthread -o $@ $(APP) $(OBJS)
 
 $(B)/mod/wall-exp.o: SRC = $(R)/Walls32/wallexp/wall-exp.cpp
@@ -207,6 +207,6 @@ $(B)/model_data.o: src/model_data.S $(R)/Walls32/res/igrf.bin $(R)/Walls32/walls
 	@mkdir -p $(@D)
 	$(CC) -m32 -I$(R) -c $< -o $@
 
-test: $(B)/wallsc
-	tests/run.sh $(B)/wallsc
+test: $(B)/speleokit
+	tests/run.sh $(B)/speleokit
 .PHONY: test

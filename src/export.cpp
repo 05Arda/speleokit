@@ -270,7 +270,7 @@ int cmdExport(Command &c)
         return OK;
     }
 
-    if (c.args.size() < 3) return c.fail("usage: wallsc export <project.wpj> svg|pdf|png|emf|eps|shp|wrl|sef <output>", USAGE_ERROR);
+    if (c.args.size() < 3) return c.fail("usage: speleokit export <project.wpj> svg|pdf|png|emf|eps|shp|wrl|sef <output>", USAGE_ERROR);
     const std::string path = absolute(c.arg(2));
     int code;
     if (kind == "shp") {
@@ -315,7 +315,7 @@ int cmdExport(Command &c)
     const bool existed = exists(path);
     if (kind == "svg") code = exportSvg(c, path);
     else if (drawing) {
-        char dir[] = "/tmp/wallsc-XXXXXX";
+        char dir[] = "/tmp/speleokit-XXXXXX";
         if (!mkdtemp(dir)) return c.fail("cannot create a temporary directory", FAILURE);
         const std::string svg = std::string(dir) + "/map.svg";
         std::string data;

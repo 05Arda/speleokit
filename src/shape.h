@@ -1,6 +1,6 @@
 // The passage as a volume, estimated from shots, LRUDs and wall shots. Maps and 3D models are both cut from it.
-#ifndef WALLSC_SHAPE_H
-#define WALLSC_SHAPE_H
+#ifndef SPELEOKIT_SHAPE_H
+#define SPELEOKIT_SHAPE_H
 #include <stdint.h>
 #include "app.h"
 

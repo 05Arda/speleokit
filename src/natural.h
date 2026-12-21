@@ -1,6 +1,6 @@
 // Passage walls that look like rock, and formations. Everything here is invention around the measured points.
-#ifndef WALLSC_NATURAL_H
-#define WALLSC_NATURAL_H
+#ifndef SPELEOKIT_NATURAL_H
+#define SPELEOKIT_NATURAL_H
 #include "shape.h"
 
 struct Formation {

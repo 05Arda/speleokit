@@ -1,9 +1,16 @@
-# walls-cli
+# SpeleoKit
 
-A command line version of the [Walls](https://github.com/wallscavesurvey/walls) cave survey software. `wallsc` compiles
-the original Walls sources on Linux and runs them without a graphical interface, so that scripts and LLM agents can
-check, adjust, report, export and edit cave survey projects. On top of that it has what Walls lacks for drawing a map: entry of
-notebook tables with checks, a map sheet to scale with plan and (unrolled) section, and a 3D model of the passage.
+Cave survey from the notebook to the finished map and 3D model, for the command line and for LLM agents. `speleokit` checks and
+adjusts surveys, draws maps to scale, and shows the cave in the browser. It needs no graphical interface.
+
+- **Data in**: notebook tables, Walls projects, SEF, Compass, Survex `.3d`, GPX, Garmin GPS
+- **Survey**: loop closure, blunder search, declination and UTM, reports, editing with a preview of every change
+- **Maps**: plan and (unrolled) section with outline, sketch, symbols and title block; SVG, PDF, PNG, EPS, EMF, printing at true scale
+- **3D**: a page that opens in any browser, Blender, 3D printing, and an optional rock-like illustration between the measured points
+
+It grew out of [Walls](https://github.com/wallscavesurvey/walls), the cave survey software by David McKenzie, and still compiles the
+original Walls sources for the calculation, so results agree with Walls (exceptions are listed below). It is a separate project, not made
+or endorsed by the authors of Walls. Until December 2026 it was called walls-cli, with the command `wallsc`.
 
 The guide for LLM agents is [AGENTS.md](AGENTS.md).
 
@@ -11,15 +18,15 @@ The guide for LLM agents is [AGENTS.md](AGENTS.md).
 
 You need `clang`, `make` and 32-bit libraries (Arch: `lib32-glibc lib32-gcc-libs`).
 
-    git clone --recurse-submodules https://github.com/05Arda/walls-cli
-    cd walls-cli
+    git clone --recurse-submodules https://github.com/05Arda/speleokit
+    cd speleokit
     make -j
     make test
 
 PDF, PNG, EPS and EMF output also needs the program `rsvg-convert` when it runs (Arch: `librsvg`, Debian and Ubuntu: `librsvg2-bin`,
 Fedora: `librsvg2-tools`), and `print` needs CUPS. Everything else works without them.
 
-The result is `build/wallsc`, a static 32-bit x86 program that runs on x86 and x86-64 Linux.
+The result is `build/speleokit`, a static 32-bit x86 program that runs on x86 and x86-64 Linux.
 
 The original sources are not in this repository: the submodule `walls/` points to
 [wallscavesurvey/walls](https://github.com/wallscavesurvey/walls). If the submodule is empty, the Makefile looks for the
@@ -27,26 +34,26 @@ Walls sources in the parent directory.
 
 ## Use
 
-    build/wallsc summary  "Project.wpj"
-    build/wallsc check    "Project.wpj"
-    build/wallsc loops    "Project.wpj" --limit 10
-    build/wallsc stations "Project.wpj" --json
-    build/wallsc export   "Project.wpj" svg map.svg
-    build/wallsc export   "Project.wpj" svg side.svg --profile --view 40 --gradient depth
-    build/wallsc export   "Project.wpj" shp out/cave
-    build/wallsc enter    "Project.wpj" PAGE1 page1.csv --units cm --write
-    build/wallsc map      "Project.wpj" sheet.svg --scale 1:200 --sketch sketch.txt
-    build/wallsc render   sheet.svg sheet.pdf --tile A4
-    build/wallsc model    "Project.wpj" cave.html --natural
-    build/wallsc model    survex.3d cave.html
-    build/wallsc import   old.mak new/project.wpj
-    build/wallsc import   track.gpx surface/project.wpj
-    build/wallsc replace-lines "Project.wpj" SURVEY 12 "A1	A2	10.5	45	-5" --expect A1 --write
+    build/speleokit summary  "Project.wpj"
+    build/speleokit check    "Project.wpj"
+    build/speleokit loops    "Project.wpj" --limit 10
+    build/speleokit stations "Project.wpj" --json
+    build/speleokit export   "Project.wpj" svg map.svg
+    build/speleokit export   "Project.wpj" svg side.svg --profile --view 40 --gradient depth
+    build/speleokit export   "Project.wpj" shp out/cave
+    build/speleokit enter    "Project.wpj" PAGE1 page1.csv --units cm --write
+    build/speleokit map      "Project.wpj" sheet.svg --scale 1:200 --sketch sketch.txt
+    build/speleokit render   sheet.svg sheet.pdf --tile A4
+    build/speleokit model    "Project.wpj" cave.html --natural
+    build/speleokit model    survex.3d cave.html
+    build/speleokit import   old.mak new/project.wpj
+    build/speleokit import   track.gpx surface/project.wpj
+    build/speleokit replace-lines "Project.wpj" SURVEY 12 "A1	A2	10.5	45	-5" --expect A1 --write
 
 Commands that change an existing project only show a preview unless you add `--write`. When they write, they keep a
 dated `.bak` copy of each changed file.
 
-`build/wallsc help` lists all commands, and `build/wallsc help COMMAND` the options of one. Use `--encoding cp1254` for
+`build/speleokit help` lists all commands, and `build/speleokit help COMMAND` the options of one. Use `--encoding cp1254` for
 projects with Turkish text (the default is cp1252).
 
 ## What is original and what is new
@@ -98,7 +105,7 @@ Compared with Walls 2.2.4.0 on Kaua North Maze (1493 vectors, 503 loops):
 - The `.NTP` (2666 plot points) and `.NTN` records are byte-identical.
 - The `.NTV` and `.NTS` records differ in 13 fields, by at most 2×10⁻¹⁵ m (the last bit).
 - The statistics of the 1076 traverses that Walls displays (F-ratio, UVE, float and bridge status) and 42 shot rows are
-  the same. The only difference: Walls adds a link number to the status of two traverses (`<FLT-006>`), `wallsc` does not.
+  the same. The only difference: Walls adds a link number to the status of two traverses (`<FLT-006>`), `speleokit` does not.
 - It takes about 30 ms and 13 MB of memory.
 
 Compared with files that Walls exported from the survey KRMNDR:

@@ -189,7 +189,7 @@ int Command::fail(const std::string &msg, int code)
         printJson(out);
         printed = true;
     }
-    else fprintf(stderr, "wallsc: %s\n", text(msg).c_str());
+    else fprintf(stderr, "speleokit: %s\n", text(msg).c_str());
     return code;
 }
 

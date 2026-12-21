@@ -1,6 +1,6 @@
 // GPS data for the original Walls module that writes the project (Walls32/wallgps/wallgps.c).
-#ifndef WALLSC_GPS_PORT_H
-#define WALLSC_GPS_PORT_H
+#ifndef SPELEOKIT_GPS_PORT_H
+#define SPELEOKIT_GPS_PORT_H
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Smoke test: builds a small project with wallsc, then exports, imports and edits it. Run by "make test".
-W=$(realpath "${1:-build/wallsc}")
+# Smoke test: builds a small project with speleokit, then exports, imports and edits it. Run by "make test".
+W=$(realpath "${1:-build/speleokit}")
 T=$(mktemp -d) || exit 1
 trap 'rm -rf "$T"' EXIT
 cd "$T" || exit 1

@@ -102,7 +102,7 @@ static Result trial(const Project &prj, const std::vector<Edit> &edits, bool cha
     Project p;
     Result r;
     std::string error, dir = getenv("TMPDIR") && *getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
-    dir += "/wallsc-edit.XXXXXX";
+    dir += "/speleokit-edit.XXXXXX";
     std::vector<char> buf(dir.begin(), dir.end());
     buf.push_back(0);
     if (!mkdtemp(buf.data())) { r.diags.push_back({"error", "", "cannot create a temporary directory", 0, 0}); return r; }
@@ -187,7 +187,7 @@ static int apply(Command &c, std::vector<Edit> edits)
             if (!exists(bak)) break;
         }
         if (!writeNew(bak, disk, st.st_mode & 07777)) return c.fail("cannot create the backup " + bak + ": " + strerror(errno), FAILURE);
-        std::string tmp = path + ".wallsc-tmp";
+        std::string tmp = path + ".speleokit-tmp";
         if (!writeNew(tmp, e.after, st.st_mode & 07777) || rename(tmp.c_str(), path.c_str())) {
             int err = errno;
             unlink(tmp.c_str());

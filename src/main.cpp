@@ -1,4 +1,4 @@
-// wallsc: command line front end for the Walls cave survey engine.
+// speleokit: command line front end for the Walls cave survey engine.
 #include <algorithm>
 #include <functional>
 #include <stdlib.h>
@@ -283,7 +283,7 @@ int main(int argc, char **argv)
             else if (!spec && a == "help") help = true;
             else if (!spec) {
                 for (const Spec &s : specs) if (a == s.name) spec = &s;
-                if (!spec) return c.fail("unknown command " + a + " (see: wallsc help)", USAGE_ERROR);
+                if (!spec) return c.fail("unknown command " + a + " (see: speleokit help)", USAGE_ERROR);
                 c.name = a;
             }
             else c.args.push_back(a);
@@ -309,9 +309,9 @@ int main(int argc, char **argv)
     c.out.command = c.name;
     if (help || !spec) { printHelp(help ? stdout : stderr, spec); return help ? OK : USAGE_ERROR; }
     for (auto &kv : c.opts)
-        if (!accepts(*spec, kv.first)) return c.fail("--" + kv.first + " does not apply to " + c.name + " (see: wallsc help " + c.name + ")", USAGE_ERROR);
+        if (!accepts(*spec, kv.first)) return c.fail("--" + kv.first + " does not apply to " + c.name + " (see: speleokit help " + c.name + ")", USAGE_ERROR);
     if ((int)c.args.size() < spec->minArgs || (int)c.args.size() > spec->maxArgs)
-        return c.fail(std::string("usage: wallsc ") + spec->name + " " + spec->usage, USAGE_ERROR);
+        return c.fail(std::string("usage: speleokit ") + spec->name + " " + spec->usage, USAGE_ERROR);
     if (c.has("encoding")) {
         if (c.get("encoding") != "cp1252" && c.get("encoding") != "cp1254") return c.fail("--encoding is cp1252 or cp1254", USAGE_ERROR);
         turkish = c.get("encoding") == "cp1254";

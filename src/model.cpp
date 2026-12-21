@@ -129,7 +129,7 @@ static std::string glb(const Model &m)   // glTF: y up, x east, z south
     }
     if (!m.lines.empty()) node("Centerline", "{\"attributes\":{\"POSITION\":" + acc([&] { for (auto &l : m.lines) { put(l.first); put(l.second); } }, 5126, m.lines.size() * 2, "VEC3", true) + "},\"mode\":1,\"material\":1}");
     for (auto &s : m.stations) { nodes += ",{\"name\":" + quoted("Station " + s.first) + ",\"translation\":" + vec(s.second) + "}"; kids += (kids.empty() ? "" : ",") + str(nodeCount++); }
-    std::string js = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"wallsc\",\"extras\":{\"origin_east_north_up\":[" + num(m.origin.x) + "," + num(m.origin.y) + "," + num(m.origin.z) + "]" +
+    std::string js = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"speleokit\",\"extras\":{\"origin_east_north_up\":[" + num(m.origin.x) + "," + num(m.origin.y) + "," + num(m.origin.z) + "]" +
         (m.natural ? ",\"note\":\"Only stations, shots and LRUD points are measured. Relief and formations are invented.\"" : "") + "}},\"scene\":0,\"scenes\":[{\"name\":" + quoted(m.title) + ",\"nodes\":[" + top + "," + str(nodeCount) + "]}],\"nodes\":[" +
         nodes + ",{\"name\":\"Stations\",\"children\":[" + kids + "]}],\"materials\":[{\"name\":\"Rock\",\"doubleSided\":true,\"pbrMetallicRoughness\":{\"metallicFactor\":0,\"roughnessFactor\":0.9}},"
         "{\"name\":\"Line\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.8,0.1,0.1,1],\"metallicFactor\":0}},{\"name\":\"Calcite\",\"doubleSided\":true,\"pbrMetallicRoughness\":{\"metallicFactor\":0,\"roughnessFactor\":0.45}}],\"meshes\":[" +
@@ -354,7 +354,7 @@ int cmdModel(Command &c)
     std::string data;
     if (ext == "stl") {
         const Mesh &m = model.meshes[0];
-        char head[80] = "wallsc";
+        char head[80] = "speleokit";
         data.assign(head, 80);
         put32(data, (uint32_t)(m.t.size() / 3));
         const double k = scale ? 1000 / scale : 1;

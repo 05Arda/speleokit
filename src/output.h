@@ -1,6 +1,6 @@
 // Command context and output in text, CSV or JSON.
-#ifndef WALLSC_OUTPUT_H
-#define WALLSC_OUTPUT_H
+#ifndef SPELEOKIT_OUTPUT_H
+#define SPELEOKIT_OUTPUT_H
 #include <stdio.h>
 #include "app.h"
 

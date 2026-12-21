@@ -1,6 +1,6 @@
 // Command and option tables: one place for parsing, validation and help.
-#ifndef WALLSC_HELP_H
-#define WALLSC_HELP_H
+#ifndef SPELEOKIT_HELP_H
+#define SPELEOKIT_HELP_H
 #include <string.h>
 #include "output.h"
 
@@ -164,15 +164,15 @@ static bool accepts(const Spec &s, const std::string &opt)
 static void printHelp(FILE *f, const Spec *only)
 {
     if (!only) {
-        fputs("wallsc - Walls cave survey software without a graphical interface\n\n"
-              "usage: wallsc COMMAND ARGUMENTS [OPTIONS]      wallsc help COMMAND shows its options\n", f);
+        fputs("speleokit - cave survey from the notebook to the map and 3D model (reads Walls projects)\n\n"
+              "usage: speleokit COMMAND ARGUMENTS [OPTIONS]      speleokit help COMMAND shows its options\n", f);
         const char *group = "";
         for (const Spec &s : specs) {
             if (strcmp(group, s.group)) fprintf(f, "\n%s:\n", group = s.group);
             fprintf(f, "  %-13s %-46s\n                  %s\n", s.name, s.usage, s.help);
         }
     }
-    else fprintf(f, "usage: wallsc %s %s\n%s\n", only->name, only->usage, only->help);
+    else fprintf(f, "usage: speleokit %s %s\n%s\n", only->name, only->usage, only->help);
     fputs(only ? "\noptions:\n" : "\noptions of every command:\n", f);
     for (const Option &o : options) {
         if (only ? !accepts(*only, o.name) : !accepts(Spec{"", "", 0, 0, 0, " ", "", ""}, o.name)) continue;

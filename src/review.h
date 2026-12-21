@@ -1,6 +1,6 @@
 // What Walls does after a compilation: the segment/flag/note/LRUD index (.NTA), exports and reports.
-#ifndef WALLSC_REVIEW_H
-#define WALLSC_REVIEW_H
+#ifndef SPELEOKIT_REVIEW_H
+#define SPELEOKIT_REVIEW_H
 #include <string>
 #include <vector>
 #include "app.h"

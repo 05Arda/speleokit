@@ -90,7 +90,7 @@ int cmdGeo(Command &c)
     if (c.name == "latlon") {
         double z;
         if (!number(c.arg(0), -1e7, 1e7, a) || !number(c.arg(1), -1e8, 1e8, b) || !number(c.arg(2), -61, 61, z) || !z || z != floor(z))
-            return c.fail("usage: wallsc latlon EAST NORTH ZONE (metres; zone negative in the southern hemisphere)", USAGE_ERROR);
+            return c.fail("usage: speleokit latlon EAST NORTH ZONE (metres; zone negative in the southern hemisphere)", USAGE_ERROR);
         MD.datum = from;
         MD.zone = (int)z;
         MD.east = a;

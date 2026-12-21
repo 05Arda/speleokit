@@ -1102,7 +1102,7 @@ bool review::exportSef(const Project &prj, const Node &branch, const std::string
     std::string work = path;
     size_t dot = work.rfind('.');
     if (dot != std::string::npos && work.find('/', dot) == std::string::npos) work.resize(dot);
-    workStem = work + "_wallsc";   // temporary prefix index
+    workStem = work + "_speleokit";   // temporary prefix index
     CPrjListNode *node = buildNodes(prj, branch);
     int e = theDoc.ExportSEF(node, path.c_str(), flags);
     for (size_t i = from; i < log_.size(); i++) {   // the totals are only available in the closing message

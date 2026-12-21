@@ -412,7 +412,7 @@ struct Compiler {
             if (lost ? !measured(0) && !measured(1) && !measured(2) && !measured(3) : turn(walls, l.azimuth) < 1 || (!measured(0) && !measured(1))) continue;
             if (++differing <= 10) list += (list.empty() ? "" : ", ") + std::string("line ") + std::to_string(l.line) + (lost ? " (lost)" : " (turned by " + std::to_string((int)lround(turn(walls, l.azimuth))) + " degrees)");
         }
-        if (differing) diag("info", "The Walls program gets LRUDs at bisectors wrong here, wallsc corrects them: " + list + (differing > 10 ? " and " + std::to_string(differing - 10) + " more" : "") +
+        if (differing) diag("info", "The Walls program gets LRUDs at bisectors wrong here, speleokit corrects them: " + list + (differing > 10 ? " and " + std::to_string(differing - 10) + " more" : "") +
                                     ". For the same result in Walls give these LRUDs the facing azimuth as fifth value");
         for (size_t i = 0; i < waiting.size(); i++) {
             waiting[i].az = res.lruds[first + i].azimuth;
@@ -873,7 +873,7 @@ Result compileBranch(const Project &prj, const Node &branch, const CompileOption
     bool temporary = work.empty();
     if (temporary) {
         const char *t = getenv("TMPDIR");
-        std::string tmpl = std::string(t && *t ? t : "/tmp") + "/wallsc.XXXXXX";
+        std::string tmpl = std::string(t && *t ? t : "/tmp") + "/speleokit.XXXXXX";
         std::vector<char> buf(tmpl.begin(), tmpl.end());
         buf.push_back(0);
         if (!mkdtemp(buf.data())) { c.diag("error", "Cannot create a temporary directory"); return res; }
