@@ -242,39 +242,137 @@ double Formation::width(double s) const
     default: return radius;
     }
 }
+// A cluster of crystals: six-sided prisms with a point, one upright and the others leaning outwards around it.
+struct Prism { Vec root, dir, u, v; double length, r, point; };   // point: length of the tip
+static std::vector<Prism> prisms(const Formation &f)
+{
+    std::vector<Prism> out;
+    const double thick = 0.14 * std::min(f.height, 1.4 * f.radius);
+    for (uint32_t i = 0; i < 7; i++) {
+        const uint32_t h = mix(f.seed + i * 0x9e3779b9U);
+        auto rnd = [&](int k) { return (h >> (8 * k) & 255) / 255.0; };
+        const double a = i * M_PI / 3 + 0.7 * (rnd(0) - 0.5) + f.seed % 6;
+        const Vec out_(cos(a), sin(a));
+        Prism p;
+        p.r = thick * (i ? 0.55 + 0.35 * rnd(3) : 1);
+        p.point = 1.4 * p.r;
+        p.root = f.base + out_ * (i ? 0.18 * f.radius : 0);
+        double away = i ? f.radius * (i % 3 == 1 ? 1 : 0.8 + 0.2 * rnd(1)) : 0.1 * f.radius;
+        const double up = f.height * (i ? 0.38 + 0.4 * rnd(2) : 1);
+        const double lean = atan2(away - 0.18 * f.radius, up);
+        if (i) away -= std::max(0.0, p.r * cos(lean) - p.point * sin(lean));   // its edge reaches out to the radius
+        const Vec d = f.base + out_ * away + Vec(0, 0, up) - p.root;
+        p.length = norm(d);
+        p.dir = d * (1 / p.length);
+        const Vec side = cross(p.dir, Vec(sin(a + 1), -cos(a + 1), 0.1));
+        p.u = side * (1 / norm(side));
+        p.v = cross(p.dir, p.u);
+        out.push_back(p);
+    }
+    return out;
+}
+
+double Formation::thin() const { return kind == CRYSTAL ? 1.2 * 0.14 * std::min(height, 1.4 * radius) : radius; }
+
+static double alongRay(const Formation &f, const Vec &d)   // from the middle of a boulder to its surface, not stretched
+{
+    double lo = 0.2 * f.radius, hi = 2 * f.radius;
+    Formation g = f;
+    g.stretch = Vec(1, 1, 1);
+    for (int n = 0; n < 16; n++) { const double mid = (lo + hi) / 2; (g.solid(f.base + d * mid) < 0 ? lo : hi) = mid; }
+    return lo;
+}
+static void extents(const Formation &f, double &wide, double &up, double &down)
+{
+    double far_[24] = {};
+    up = down = 0;
+    for (int k = 0; k <= 24; k++) for (int i = 0; i < 24; i++) {
+        const double b = M_PI * (k / 24.0 - 0.5), a = i * M_PI / 12, l = alongRay(f, Vec(cos(a) * cos(b), sin(a) * cos(b), sin(b)));
+        up = std::max(up, l * sin(b)); down = std::max(down, -l * sin(b));
+        for (int n = 0; n < 24; n++) far_[n] = std::max(far_[n], l * cos(b) * cos((i - n) * M_PI / 12));
+    }
+    wide = 0;
+    for (double v : far_) wide += v / 24;
+}
+void Formation::fit(double w, double t)
+{
+    double wide, up, down;
+    extents(*this, wide, up, down);
+    if (w > 0) stretch.x = stretch.y = w / wide;
+    stretch.z = t > 0 ? t / (up + down) : stretch.x;
+}
+double Formation::top() const { double wide, up, down; extents(*this, wide, up, down); return up * stretch.z; }
+
 double Formation::solid(const Vec &p) const
 {
+    if (kind == CRYSTAL) {
+        double best = 1e18;
+        for (auto &c : prisms(*this)) {
+            const Vec d = p - c.root;
+            const double t = dot(d, c.dir), x = dot(d, c.u), y = dot(d, c.v), flat = c.r * cos(M_PI / 6);
+            double side = -1e18;
+            for (int k = 0; k < 6; k++) { const double a = (k + 0.5) * M_PI / 3; side = std::max(side, x * cos(a) + y * sin(a)); }
+            best = std::min(best, std::max(std::max(side - flat, -t - 0.5 * radius), (side - flat * (c.length - t) / c.point) * c.point / hypot(c.point, flat)));
+        }
+        return best;
+    }
     if (kind == BOULDER) {   // a block between random planes
-        const Vec d = p - base;
+        Vec d = p - base;
+        d = Vec(d.x / stretch.x, d.y / stretch.y, d.z / stretch.z);
         double v = norm(d) - 1.15 * radius;
         for (uint32_t i = 0; i < 11; i++) {
             const uint32_t h = mix(seed + i * 0x9e3779b9U);
             const double z = (h & 1023) / 511.5 - 1, a = (h >> 10 & 1023) * M_PI / 512, r = sqrt(1 - z * z);
             v = std::max(v, d.x * r * cos(a) + d.y * r * sin(a) + d.z * z - radius * (0.55 + 0.4 * (h >> 20 & 1023) / 1023));
         }
-        return v;
+        return v * std::min(stretch.x, std::min(stretch.y, stretch.z));
     }
     const double s = (kind == STALACTITE ? base.z - p.z : p.z - base.z) / height, in = std::min(1.0, std::max(0.0, s));
     const Vec d = p - axis(in);
     return std::max(hypot(d.x, d.y) - width(in), (s < 0.5 ? -s * height - 0.5 * radius - 0.3 : (s - 1) * height));
 }
 
+static void paint(const Formation &f, size_t first, size_t start, Mesh &m);
+static void addCrystals(const Formation &f, double embed, Mesh &m)
+{
+    const uint32_t start = (uint32_t)m.p.size();
+    const size_t t0 = m.t.size();
+    for (auto &c : prisms(f)) {
+        const uint32_t first = (uint32_t)m.p.size(), n = 12;   // two points at each edge, so that the faces look flat with shared points
+        const double foot = std::min(embed / std::max(0.35, c.dir.z), 0.3 * f.radius / std::max(0.02, hypot(c.dir.x, c.dir.y))), at[4] = {-foot, c.length - c.point, c.length - 0.92 * c.point, c.length - 0.06 * c.point}, size[4] = {1, 1, 0.92, 0.06};
+        for (int k = 0; k < 4; k++) for (int i = 0; i < 6; i++) for (int e : {0, 1}) {
+            auto corner = [&](int j) { const double a = j * M_PI / 3; return c.u * cos(a) + c.v * sin(a); };
+            const Vec q = e ? corner(i) * 0.94 + corner(i + 1) * 0.06 : corner(i) * 0.94 + corner(i + 5) * 0.06;
+            m.p.push_back(c.root + c.dir * at[k] + q * (c.r * size[k]));
+        }
+        m.p.push_back(c.root - c.dir * foot);
+        m.p.push_back(c.root + c.dir * c.length);
+        auto tri = [&](uint32_t x, uint32_t y, uint32_t z) { m.t.push_back(first + x); m.t.push_back(first + y); m.t.push_back(first + z); };
+        for (uint32_t k = 0; k < 3; k++) for (uint32_t i = 0; i < n; i++) { const uint32_t a = k * n + i, b = k * n + (i + 1) % n; tri(a, b, b + n); tri(a, b + n, a + n); }
+        for (uint32_t i = 0; i < n; i++) { tri((i + 1) % n, i, 4 * n); tri(3 * n + i, 3 * n + (i + 1) % n, 4 * n + 1); }
+    }
+    paint(f, start, t0, m);
+}
+
 void addMesh(const Formation &f, double embed, Mesh &m)
 {
+    if (f.kind == Formation::CRYSTAL) return addCrystals(f, embed, m);
     const uint32_t first = (uint32_t)m.p.size();
     const size_t start = m.t.size();
     const int around = f.kind == Formation::BOULDER ? 26 : 14;
     const int rows = f.kind == Formation::BOULDER ? 15 : std::min(40, std::max(9, (int)(f.height * 14)));
     auto ring = [&](const Vec &c, double r) { for (int i = 0; i < around; i++) { const double a = 2 * M_PI * i / around; m.p.push_back(c + Vec(r * cos(a), r * sin(a))); } };
     if (f.kind == Formation::BOULDER) {
+        Formation plain = f;
+        plain.stretch = Vec(1, 1, 1);
         for (int k = 0; k < rows; k++) {
             const double b = -M_PI / 2 + M_PI * (k + 0.5) / rows;
             for (int i = 0; i < around; i++) {
                 const double a = 2 * M_PI * i / around;
                 const Vec d(cos(a) * cos(b), sin(a) * cos(b), sin(b));
                 double lo = 0.2 * f.radius, hi = 2 * f.radius;   // the surface along this ray
-                for (int n = 0; n < 16; n++) { const double mid = (lo + hi) / 2; (f.solid(f.base + d * mid) < 0 ? lo : hi) = mid; }
-                m.p.push_back(f.base + d * lo);
+                for (int n = 0; n < 16; n++) { const double mid = (lo + hi) / 2; (plain.solid(f.base + d * mid) < 0 ? lo : hi) = mid; }
+                m.p.push_back(f.base + Vec(d.x * lo * f.stretch.x, d.y * lo * f.stretch.y, d.z * lo * f.stretch.z));
             }
         }
     }
@@ -301,6 +399,11 @@ void addMesh(const Formation &f, double embed, Mesh &m)
         m.p.push_back(c);
         for (int i = 0; i < around; i++) { const uint32_t a = r + i, b = r + (i + 1) % around; if (end) tri(a, b, mid); else tri(b, a, mid); }
     }
+    paint(f, first, start, m);
+}
+
+static void paint(const Formation &f, size_t first, size_t start, Mesh &m)   // normals and colors
+{
     m.normal.resize(m.p.size());
     for (size_t i = start; i < m.t.size(); i += 3) {
         const Vec n = cross(m.p[m.t[i + 1]] - m.p[m.t[i]], m.p[m.t[i + 2]] - m.p[m.t[i]]);
@@ -310,8 +413,8 @@ void addMesh(const Formation &f, double embed, Mesh &m)
         const double l = norm(m.normal[i]);
         m.normal[i] = l > 0 ? m.normal[i] * (1 / l) : Vec(0, 0, 1);
         const double k = 0.93 + 0.16 * noise(shifted(m.p[i], 2.5), f.seed);
-        const double calcite[3] = {0.80, 0.71, 0.57}, stone[3] = {0.47, 0.41, 0.34};
-        for (int c = 0; c < 3; c++) m.rgb.push_back((float)((f.kind == Formation::BOULDER ? stone : calcite)[c] * k));
+        const double calcite[3] = {0.80, 0.71, 0.57}, stone[3] = {0.47, 0.41, 0.34}, quartz[3] = {0.82, 0.87, 0.90};
+        for (int c = 0; c < 3; c++) m.rgb.push_back((float)((f.kind == Formation::BOULDER ? stone : f.kind == Formation::CRYSTAL ? quartz : calcite)[c] * k));
     }
 }
 

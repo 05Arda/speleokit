@@ -61,6 +61,8 @@ struct Shot {
     long from = 0, to = 0;   // station ids; from == 0 is a #FIX
     double raw[3] = {0, 0, 0}, adj[3] = {0, 0, 0};
     bool fixed = false;
+    bool compass = false;    // its direction is a compass reading, corrected by this declination in degrees
+    double declination = 0;
     long traverse = 0;
     std::string date, segment;   // yyyy-mm-dd or ""
 };
@@ -117,6 +119,8 @@ struct CompileOptions {
     bool index = false;      // also write the .NTA index (segments, prefixes, notes, flags, LRUDs)
     std::string styleFile;   // .NTA of an earlier compilation by Walls to take colors and styles from
     std::function<void(const std::string &stem, Result &)> review;   // runs while the work files exist
+    // For compass readings the project does not correct itself: degrees for a #DATE, or for shots before any (year 0).
+    std::function<double(int year, int month, int day)> declination;
     struct Float { long traverse; bool vertical; };
     std::vector<Float> floats;   // traverses to float (or unfloat) after the adjustment
 };
@@ -125,5 +129,8 @@ Result compileBranch(const Project &prj, const Node &branch, const CompileOption
 
 bool loadMagModel();
 bool utmToLatLon(double east, double north, int zone, int datum, double &lat, double &lon);   // after compileBranch()
+bool toWgs84(double &lat, double &lon, int datum);        // geo.cpp
+bool declinationAt(double lat, double lon, double elev, int y, int m, int d, double &decl);   // WGS 84; false outside of the model
+bool makeReference(double lat, double lon, int elev, const std::string &datum, PRJREF &r, std::string &error);
 
 #endif

@@ -3,6 +3,7 @@
 #define SPELEOKIT_OUTPUT_H
 #include <stdio.h>
 #include "app.h"
+#include "settings.h"
 
 extern bool looksTurkish;                     // it probably should be
 extern bool turkish;                          // ANSI text is cp1254 instead of cp1252
@@ -47,6 +48,7 @@ struct Command {
     int loadProjectArg();                          // args[0]; 0 if loaded
     int compile(CompileOptions &o, Result &r);     // the branch chosen with --branch; 0 if compiled without errors
     const Node *branch = nullptr;
+    Settings settings;                             // see loadSettings()
 };
 
 // Exit codes

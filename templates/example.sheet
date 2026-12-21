@@ -1,0 +1,32 @@
+# A sheet template. Copy it next to your project, keep the lines you want, and use it with
+#     speleokit map cave.wpj sheet.pdf --format my.sheet
+#     speleokit fact cave.wpj "map format" my.sheet      (from then on; path from the project's folder)
+# A comment is a "#" followed by a space. The command line and facts go before what a template says.
+
+base = plain                  # plain or framed (required)
+
+# column = left               # legend and title block on the left
+# column-width = 1.2          # 0.5 to 2
+# text-size = 1.1             # all lettering, 0.5 to 2
+# wall-width = 1.3            # thickness of the walls, 0.5 to 2
+# ink = #1b2a41               # color of lines and lettering
+# font = 'DejaVu Sans', sans-serif
+# watermark-color = #e8eef5
+# hide = watermark, north     # logo info scale north legend watermark title
+# order = scale, logo, info   # plain only; the legend is always last
+# note = Scale bar in metres  # plain only; one line each, as many as needed
+# rename Açıklamalar = Lejant # any printed word: the whole label or the part before ":" or a space
+# rename Uzunluk = Toplam boy
+
+# Title block values, the same keys as in --antet (logo: relative to this file)
+# logo = logo.svg
+# filigran = DRAFT
+# cizenler = A. B.
+
+# Choices of the map command
+# page = A3
+# scale = 1:200
+# views = plan
+# cuts = all
+# legend = full
+# slope = none

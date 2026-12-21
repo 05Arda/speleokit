@@ -8,7 +8,7 @@
 #include <trx_str.h>
 #include <dbf_file.h>
 #include "netlib.h"
-#include "wall_srv.h"
+#include "wall-srv.h"   // for the units in use
 #include "wall_emsg.h"
 #include "wallmag.h"
 #include "app.h"
@@ -69,6 +69,9 @@ struct Compiler {
     std::vector<Passage> passages;
     std::vector<SRV_LRUD> waiting;
     bool haveFlag = false;
+    bool ownDates = true;                             // the project itself derives declination from dates
+    double given = 0;                                 // the last declination from opt.declination
+    std::vector<std::pair<bool, double>> north;       // of every vector: compass reading, its declination
 
     Compiler(const Project &p, const CompileOptions &o, Result &r) : prj(p), opt(o), res(r) {}
 
@@ -187,6 +190,7 @@ struct Compiler {
             return SRV_ERR_DISPLAYED;
         }
         ++numvectors;
+        north.push_back({!(v->flag & NET_VEC_FIXED) && u->vectype == U_POLAR && (v->xyz[0] || v->xyz[1]), u->declination});
         return 0;
     }
 
@@ -223,6 +227,10 @@ struct Compiler {
             MD.y = ((dw >> 9) & 0x7FFF);
             MD.m = ((dw >> 5) & 0xF);
             MD.d = (dw & 0x1F);
+            if (!ownDates) {   // a DECL= of the survey stays
+                if (*(double *)str == given) *(double *)str = given = opt.declination(MD.y, MD.m, MD.d);
+                return 0;
+            }
             if ((e = MF(MAG_CVTDATE))) {
                 diag("error", e == MAG_ERR_ELEVRANGE ? "Reference elevation is out of range for the geomagnetic model"
                                                      : "Cannot compute declination for this date", ntv.lineno);
@@ -463,6 +471,8 @@ struct Compiler {
             ntv.grid = 0.0;
         }
 
+        ownDates = !opt.declination || (ntv.charno & SRV_USEDATES);
+        if (opt.declination) ntv.charno |= SRV_USEDATES;
         std::vector<char> pathBuf(path.begin(), path.end());
         pathBuf.push_back(0);
         char errbuf[256];
@@ -475,6 +485,7 @@ struct Compiler {
             diag("error", std::string("Cannot open survey: ") + srv_ErrMsg(errbuf, e));
             return;
         }
+        if (opt.declination) u->declination = given = opt.declination(0, 0, 0);
         if (!(e = setOptions(n))) {
             std::string base = n.baseName();
             memset(v->filename, ' ', 8);
@@ -777,6 +788,7 @@ void readResults(Compiler &c, const std::string &stem, Result &res)
         s.to = v.id[1];
         s.fixed = (v.flag & NET_VEC_FIXED) != 0;
         s.traverse = v.str_id;
+        if (r <= c.north.size()) { s.compass = c.north[r - 1].first; s.declination = c.north[r - 1].second; }
         if (DWORD d = v.date[0] | ((DWORD)v.date[1] << 8) | ((DWORD)v.date[2] << 16)) {
             char b[16];
             snprintf(b, sizeof(b), "%04u-%02u-%02u", (unsigned)((d >> 9) & 0x7FFF), (unsigned)((d >> 5) & 0xF), (unsigned)(d & 0x1F));

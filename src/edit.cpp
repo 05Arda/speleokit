@@ -11,7 +11,6 @@
 #include <unistd.h>
 #include "output.h"
 
-bool makeReference(double lat, double lon, int elev, const std::string &datum, PRJREF &r, std::string &error);   // geo.cpp
 std::string projectText(const Project &prj);                                                                    // project.cpp
 
 static bool exists(const std::string &p) { struct stat st; return !stat(p.c_str(), &st); }

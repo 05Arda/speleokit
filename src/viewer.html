@@ -44,12 +44,13 @@ input[type=range]{width:120px;accent-color:var(--accent)}
 'use strict';
 const D = JSON.parse(document.getElementById('data').textContent), $ = id => document.getElementById(id);
 const tr = (D.lang || navigator.language || 'en').slice(0, 2) === 'tr';
+if (tr) { document.documentElement.lang = 'tr'; $('n').textContent = 'K'; }
 const T = tr ? {open: 'Kesit', forms: 'Oluşumlar', line: 'Ölçüm hattı', names: 'İstasyonlar', height: 'Yükseklik rengi', cut: 'Üstten kes', reset: 'Tümünü göster', leave: 'Dışarı çık',
     m: 'm ölçüm', st: 'istasyon', hint: 'İçeri girmek için bir istasyona tıkla. Döndürmek için sürükle.', inside: 'Bakmak için sürükle, ilerlemek için kaydır ya da bir istasyona tıkla.',
-    est: 'Duvarlar ölçümlerden tahmin edildi.', nat: 'Ölçüm noktaları arasındaki duvarlar ve oluşumlar temsilidir, ölçülmedi.', bare: 'Galeri ölçüsü yok, yalnızca ölçüm hattı var.', gl: 'Bu tarayıcı WebGL 2 desteklemiyor.'}
+    est: 'Duvarlar ölçümlerden tahmin edildi.', nat: ['Ölçüm noktaları arasındaki duvarlar temsilidir, ölçülmedi.', 'Oluşumların yeri notlardan ve krokiden, verilmeyen boyutlar tahmin. Aradaki duvarlar temsilidir.', 'Ölçüm noktaları arasındaki duvarlar ve oluşumlar temsilidir, ölçülmedi.', 'Bazı oluşumların yeri notlardan ve krokiden; diğerleri ve ölçüm noktaları arasındaki duvarlar temsilidir.'], bare: 'Galeri ölçüsü yok, yalnızca ölçüm hattı var.', gl: 'Bu tarayıcı WebGL 2 desteklemiyor.'}
   : {open: 'Cutaway', forms: 'Formations', line: 'Survey line', names: 'Stations', height: 'Colour by height', cut: 'Slice from the top', reset: 'Show all', leave: 'Leave the cave',
     m: 'm surveyed', st: 'stations', hint: 'Click a station to go inside. Drag to turn.', inside: 'Drag to look around, scroll to move, or click a station.',
-    est: 'The walls are estimated from the measurements.', nat: 'Walls between measured points and formations are an illustration, not measured.', bare: 'No passage dimensions, only the survey line.', gl: 'This browser does not support WebGL 2.'};
+    est: 'The walls are estimated from the measurements.', nat: ['The walls between measured points are invented.', 'Formations stand where notes and sketch say, sizes that nobody gave are guessed. The walls between measured points are invented.', 'Walls between measured points and formations are an illustration, not measured.', 'Some formations are from notes and sketch; the others and the walls between measured points are invented.'], bare: 'No passage dimensions, only the survey line.', gl: 'This browser does not support WebGL 2.'};
 document.documentElement.lang = tr ? 'tr' : 'en';
 $('title').textContent = D.title;
 
@@ -278,7 +279,7 @@ bar.append(slice); keys.cut = slice;
 const words = () => {
     keys.leave.hidden = !cam.in; keys.reset.hidden = slice.hidden = cam.in;
     if (keys.open) keys.open.hidden = cam.in;
-    $('about').textContent = `${Math.round(D.length)} ${T.m}, ${tags.length} ${T.st}. ${cam.in ? T.inside : T.hint} ${!meshes.length ? T.bare : natural ? T.nat : T.est}`;
+    $('about').textContent = `${Math.round(D.length)} ${T.m}, ${tags.length} ${T.st}. ${cam.in ? T.inside : T.hint} ${!meshes.length ? T.bare : natural ? T.nat[D.forms || 0] : T.est}`;
 };
 words();
 

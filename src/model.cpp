@@ -1,9 +1,11 @@
 // model: the passage as a closed surface, as a page for the browser, in glTF binary, OBJ or STL.
 #include <algorithm>
 #include <math.h>
+#include <set>
 #include <sstream>
 #include <string.h>
 #include <sys/stat.h>
+#include "formations.h"
 #include "natural.h"
 #include "output.h"
 
@@ -12,7 +14,7 @@ static void put32(std::string &s, uint32_t v) { s.append((const char *)&v, 4); }
 static void putf(std::string &s, double v) { float f = (float)v; s.append((const char *)&f, 4); }
 
 // Rooms and formations. Positions are a station plus metres east and north of it.
-static int addFeatures(Command &c, const std::string &path, const Result &r, const Scene &sc, Field &field, long &count)
+static int addFeatures(Command &c, const std::string &path, const Result &r, const Scene &sc, Field &field, unsigned seed, std::vector<std::pair<std::string, Vec>> &added)
 {
     FILE *f = fopen(path.c_str(), "r");
     if (!f) return c.fail("cannot read " + path, FAILURE);
@@ -28,8 +30,8 @@ static int addFeatures(Command &c, const std::string &path, const Result &r, con
         double e, n, v[3];
         char comma;
         if (!(in >> station >> e >> comma >> n) || comma != ',') { bad("expected KIND STATION EAST,NORTH SIZE..."); break; }
-        const int want = kind == "room" ? 3 : kind == "stalactite" || kind == "stalagmite" ? 2 : kind == "column" || kind == "boulder" ? 1 : 0;
-        if (!want) { bad("unknown kind " + kind + "; choose from room column stalactite stalagmite boulder"); break; }
+        const int want = kind == "room" ? 3 : kind == "stalactite" || kind == "stalagmite" || kind == "crystal" ? 2 : kind == "column" || kind == "boulder" ? 1 : 0;
+        if (!want) { bad("unknown kind " + kind + "; choose from room column stalactite stalagmite boulder crystal"); break; }
         for (int i = 0; i < want; i++) if (!(in >> v[i]) || !(v[i] > 0)) { bad(kind + " needs " + str(want) + " positive size" + (want > 1 ? "s" : "") + " in metres"); break; }
         std::string rest;
         if (code == OK && in >> rest) bad("unexpected " + rest);
@@ -38,7 +40,7 @@ static int addFeatures(Command &c, const std::string &path, const Result &r, con
         for (auto &s : r.stations) if (text(stationName(r, s.id)) == station && sc.at.count(s.id)) id = s.id;
         if (!id) { code = c.fail(path + " line " + str(line) + ": no station " + station, NOT_FOUND); break; }
         Vec p = sc.at.at(id) + Vec(e, n);
-        count++;
+        added.push_back({kind == "boulder" ? "boulders" : kind, p});
         if (kind == "room") {
             field.add([&](const Vec &q) { Vec d = q - p; return (norm(Vec(d.x / v[0], d.y / v[1], d.z / v[2])) - 1) * std::min(v[0], std::min(v[1], v[2])); },
                       p - Vec(v[0], v[1], v[2]), p + Vec(v[0], v[1], v[2]));
@@ -54,6 +56,16 @@ static int addFeatures(Command &c, const std::string &path, const Result &r, con
         while (field.value(p + Vec(0, 0, lo)) < 0) lo -= step;
         while (field.value(p + Vec(0, 0, hi)) < 0) hi += step;
         const double rad = v[want - 1];
+        if (kind == "crystal") {
+            Formation g;
+            g.kind = Formation::CRYSTAL;
+            g.seed = seed * 131 + (unsigned)line;
+            g.height = v[0]; g.radius = rad;
+            g.base = p + Vec(0, 0, lo);
+            if (g.thin() < 1.2 * step) c.out.diags.push_back({"warning", path, "Crystals of this size are too thin for the grid of " + num(step, 2) + " m; use a smaller --cell", line, 0});
+            field.remove([&](const Vec &q) { return g.solid(q); }, g.base - Vec(1.3 * rad, 1.3 * rad, 0.5 * rad + step), g.base + Vec(1.3 * rad, 1.3 * rad, g.height));
+            continue;
+        }
         if (rad < 1.5 * step) c.out.diags.push_back({"warning", path, "A radius of " + num(rad, 2) + " m is too small for the grid of " + num(step, 2) + " m; use a smaller --cell", line, 0});
         double z0 = p.z + lo - step, z1 = p.z + hi + step;
         std::function<double(const Vec &)> solid;
@@ -77,6 +89,192 @@ static int addFeatures(Command &c, const std::string &path, const Result &r, con
     return code;
 }
 
+// Formations that somebody saw. Where they are comes from the notes and the sketch; how big they are, nobody wrote down.
+// radius: of a boulder with an outline, else 0; any: one of an area of blocks; station: somewhere at the station, not just at this point
+struct Seen { std::string sign; Vec at; bool big, station; double radius; bool any = false; std::string who = ""; double tall = 0, wide = 0; bool placed = false; };   // who: STATION=SIGN; tall, wide, placed: from a fact
+static bool stands(const std::string &sign) { for (const char *s : {"stalactite", "stalagmite", "straws", "column", "boulders", "crystal"}) if (sign == s) return true; return false; }
+
+// What the output says about them: "" or a list.
+struct Report {
+    long lost = 0, assumed = 0;
+    std::string cut, sized, gone, moved, columns;
+    static void add(std::string &list, const std::string &s) { list += (list.empty() ? "" : "; ") + s; }
+};
+
+static void collectSketch(const Sketch &sk, const Scene &sc, unsigned seed, std::vector<Seen> &out)
+{
+    // The height of the survey line nearest to a point of the plan
+    auto lift = [&](const Vec &p) {
+        double best = 1e18, z = 0;
+        for (auto &l : sc.legs) {
+            const Vec d(l.b.x - l.a.x, l.b.y - l.a.y), w(p.x - l.a.x, p.y - l.a.y);
+            const double dd = dot(d, d), s = dd > 0 ? std::min(1.0, std::max(0.0, dot(w, d) / dd)) : 0, far_ = norm(w - d * s);
+            if (far_ < best) { best = far_; z = l.a.z + (l.b.z - l.a.z) * s; }
+        }
+        return Vec(p.x, p.y, z);
+    };
+    auto rnd = [&] { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 16777216.0; };
+    for (auto &i : sk.items) {
+        if (i.kind == "symbol") for (auto &p : i.p) out.push_back({i.name, lift(p), false, false, 0});
+        if (i.kind != "boulder" && !(i.kind == "area" && i.name == "blocks")) continue;
+        const Line l = flattened(i.p, true);
+        double area = 0;
+        Vec lo(1e18, 1e18), hi(-1e18, -1e18), m;
+        for (size_t n = 0; n < l.size(); n++) {
+            const Vec &a = l[n], &b = l[(n + 1) % l.size()];
+            area += ((a.x - l[0].x) * (b.y - l[0].y) - (b.x - l[0].x) * (a.y - l[0].y)) / 2;
+            m = m + a * (1.0 / l.size());
+            lo = Vec(std::min(lo.x, a.x), std::min(lo.y, a.y)); hi = Vec(std::max(hi.x, a.x), std::max(hi.y, a.y));
+        }
+        area = fabs(area);
+        if (i.kind == "boulder") { out.push_back({"boulders", lift(m), false, false, sqrt(area / M_PI)}); continue; }
+        const long want = std::min(80L, std::max(1L, (long)(area / 1.5)));
+        for (long n = 0, tries = 0; n < want && tries < 40 * want; tries++) {
+            const Vec p(lo.x + rnd() * (hi.x - lo.x), lo.y + rnd() * (hi.y - lo.y));
+            if (!insideLines(p, {l})) continue;
+            out.push_back({"boulders", lift(p), false, false, 0.2 + 0.4 * rnd(), true});
+            n++;
+        }
+    }
+}
+
+// Puts them on the floor or the roof of the passage.
+static std::vector<Formation> standUp(const std::vector<Seen> &seen, const Field &field, unsigned seed, Report &rep)
+{
+    std::vector<Formation> out;
+    const double step = field.cell / 2;
+    unsigned n = 0;
+    for (auto &s : seen) {
+        n++;
+        const bool down = s.sign == "stalactite" || s.sign == "straws", stone = s.sign == "boulders", column = s.sign == "column", crystal = s.sign == "crystal";
+        if (!stands(s.sign)) continue;
+        Vec p = s.at;
+        double lo = 0, hi = 0;
+        auto find = [&](const Vec &q) {
+            for (double d = 0; d < 6; d += step) for (double k : {d, -d}) if (field.exact(q + Vec(0, 0, k)) < 0) {
+                lo = hi = k;
+                while (lo > -60 && field.exact(q + Vec(0, 0, lo - step)) < 0) lo -= step;
+                while (hi < 60 && field.exact(q + Vec(0, 0, hi + step)) < 0) hi += step;
+                return true;
+            }
+            return false;
+        };
+        auto beside = [&](double least, double most) {   // the nearest place with a passage, on its roomier side
+            for (double d = least; d <= most; d += 0.25) {
+                double best = 0;
+                Vec at;
+                for (int k = 0; k < 16; k++) { const Vec q = s.at + Vec(d * cos(k * M_PI / 8), d * sin(k * M_PI / 8)); const double v = field.exact(q); if (v < best) { best = v; at = q; } }
+                if (best < 0 && find(at)) { p = at; return true; }
+            }
+            return false;
+        };
+        if (!find(p) && !beside(0.25, 2)) { if (s.placed) Report::add(rep.gone, s.who); else rep.lost++; continue; }
+        if (s.placed && norm(p - s.at) > 0.01) Report::add(rep.moved, s.who + " by " + num(norm(p - s.at), 1) + " m");
+        double space = hi - lo;
+        const double under = -lo, over = hi;             // from the station to floor and roof
+        Formation f;
+        f.seed = seed * 131 + n;
+        auto aside = [&](double r) { const double floor_ = lo, roof_ = hi; const Vec was = p; if (beside(r + 0.2, r + 1.5)) { space = hi - lo; return; } p = was; lo = floor_; hi = roof_; };
+        // A known height is kept: where it does not fit, the nearest place where it does; if there is none, it is cut down.
+        double tall = s.tall;
+        auto fitIn = [&](double r) {
+            if (!(tall > 0)) return;
+            auto high = [&] { return hi - lo + 2 * step >= tall; };
+            const Vec was = p;
+            const double lo0 = lo, hi0 = hi;
+            bool good = high();
+            if (!good && s.station) for (double d = std::max(0.25, r); d < r + 3 && !good; d += 0.25) for (int k = 0; k < 16 && !good; k++) {
+                const Vec q = s.at + Vec(d * cos(k * M_PI / 8), d * sin(k * M_PI / 8));
+                if (find(q) && lo < 1.5 && hi > -1.5 && high()) { p = q; good = true; }
+            }
+            if (!good && s.station && find(s.at) && high()) { p = s.at; good = true; }
+            if (!good) { p = was; lo = lo0; hi = hi0; tall = hi - lo + step; Report::add(rep.cut, s.who + " to " + plain(round(tall * 100) / 100) + " m"); }
+            space = hi - lo;
+        };
+        // A given size is the real one, whatever shape the seed makes.
+        const bool known = s.tall > 0 || s.wide > 0;
+        if (stone && known) {
+            f.kind = Formation::BOULDER;
+            f.radius = s.wide > 0 ? s.wide : s.radius > 0 ? s.radius : s.tall / 1.2;
+            if (s.station && under < 1.5 * std::max(f.radius, s.tall)) aside(f.radius);
+            fitIn(f.radius);
+            f.height = tall > 0 ? tall : std::min(1.2 * f.radius, 0.9 * space);
+            f.fit(f.radius, 1.4 * f.height);   // the rest is in the floor
+            f.base = p + Vec(0, 0, lo + f.height - f.top());
+        }
+        else if (stone) {
+            f.kind = Formation::BOULDER;
+            f.radius = std::min(s.radius > 0 ? s.radius : s.big ? 1.4 : 0.45, 0.45 * space);
+            if (s.station && !s.radius && under < 1.5 * f.radius) aside(f.radius);
+            // On the floor, not on the slope of the wall: around it the ground is about as high.
+            auto level = [&](const Vec &q) {
+                for (int k = 0; k < 8; k++) {
+                    const Vec e = q + Vec(f.radius * cos(k * M_PI / 4), f.radius * sin(k * M_PI / 4));
+                    if (field.exact(e + Vec(0, 0, lo + 1.1 * f.radius)) >= 0 || field.exact(e + Vec(0, 0, lo - 0.9 * f.radius)) < 0) return false;
+                }
+                return true;
+            };
+            const Vec first = p;
+            const double lo0 = lo, hi0 = hi;
+            bool good = level(p);
+            for (double d = 0.3; d < 2.6 && !good; d += 0.3) for (int k = 0; k < 12 && !good; k++) {
+                const Vec q = first + Vec(d * cos(k * M_PI / 6), d * sin(k * M_PI / 6));
+                if (find(q) && level(q)) { p = q; good = true; }
+            }
+            if (!good && s.any) continue;
+            if (!good) { p = first; lo = lo0; hi = hi0; }
+            f.height = f.radius;
+            f.base = p + Vec(0, 0, lo + 0.35 * f.radius);
+        }
+        else if (column) {
+            f.kind = Formation::COLUMN;
+            f.radius = std::min(0.8, 0.05 + 0.06 * space) * (s.big ? 1.8 : 1);
+            if (s.station) aside(1.4 * f.radius);
+            f.height = hi - lo;
+            f.base = p + Vec(0, 0, lo);
+            if (s.wide > 0) { double mean = 0; for (int k = 0; k <= 20; k++) mean += f.width(k / 20.0) / f.radius / 21; f.radius = s.wide / mean; }
+            if (s.tall > 0 && fabs(s.tall - f.height) > 0.1 * s.tall + 2 * step) Report::add(rep.columns, s.who + ", " + num(f.height, 1) + " m");
+        }
+        else if (crystal) {
+            f.kind = Formation::CRYSTAL;
+            f.height = std::min(s.big ? 0.9 : 0.35, 0.4 * space);
+            f.radius = s.wide > 0 ? s.wide : 0.7 * (tall > 0 ? tall : f.height);
+            if (s.station) aside(f.radius);
+            fitIn(f.radius);
+            if (tall > 0) { f.height = tall; if (!(s.wide > 0)) f.radius = std::min(f.radius, 0.7 * tall); }   // tall may be cut down by now
+            f.base = p + Vec(0, 0, lo);
+        }
+        else {
+            f.kind = down ? Formation::STALACTITE : Formation::STALAGMITE;
+            f.height = tall > 0 ? tall : std::min(s.big ? 4.0 : 1.2, (s.big ? 0.7 : 0.4) * space);
+            const double thick = down ? 0.10 : 0.16;
+            const double reach = down ? over : under;
+            if (s.station && p.x == s.at.x && p.y == s.at.y) {   // the station was on its tip, if that is possible
+                if (tall > 0 ? fabs(reach - tall) < 0.2 * tall : reach > 0.25 && reach < 0.8 * space) f.height = tall > 0 ? tall : reach;
+                else aside(std::max(0.3, s.wide > 0 ? s.wide : thick * tall));
+            }
+            fitIn(std::max(0.3, s.wide > 0 ? s.wide : thick * tall));
+            if (tall > 0) f.height = tall;
+            f.radius = std::max(0.05, thick * f.height);
+            if (s.wide > 0 && s.sign != "straws") f.radius *= s.wide / f.width(0);
+            f.base = p + Vec(0, 0, down ? hi : lo);
+        }
+        if (!known) rep.assumed++;
+        else Report::add(rep.sized, s.who + " " + (s.tall > 0 && !column ? "height " + plain(round(f.height * 100) / 100) + " m" : "") + (s.wide > 0 ? (s.tall > 0 && !column ? ", radius " : "radius ") + plain(round(s.wide * 100) / 100) + " m" : ""));
+        if (s.sign != "straws") { out.push_back(f); continue; }
+        for (int k = 0; k < 6; k++) {
+            Formation g = f;
+            g.seed += k * 17;
+            g.radius = 0.015;
+            g.height = (tall > 0 ? tall / 0.99 : std::min(0.5, 0.4 * space)) * (0.6 + 0.13 * (k * 5 % 4));
+            const double spread = s.wide > 0 ? s.wide : 0.14;
+            g.base = f.base + Vec(spread * cos(k * 2.1), spread * sin(k * 2.1));
+            out.push_back(g);
+        }
+    }
+    return out;
+}
+
 static const char viewer[] =
 #include "../build/gen/viewer.inc"
 ;
@@ -89,6 +287,7 @@ struct Model {
     std::vector<Vec> stand;             // where to look around at each station: not with the nose on the wall
     Vec origin, lo, hi;
     bool natural = false;
+    int forms = 0;                      // 1: formations from notes and sketch, 2: invented ones
     double length = 0;
 };
 
@@ -130,7 +329,7 @@ static std::string glb(const Model &m)   // glTF: y up, x east, z south
     if (!m.lines.empty()) node("Centerline", "{\"attributes\":{\"POSITION\":" + acc([&] { for (auto &l : m.lines) { put(l.first); put(l.second); } }, 5126, m.lines.size() * 2, "VEC3", true) + "},\"mode\":1,\"material\":1}");
     for (auto &s : m.stations) { nodes += ",{\"name\":" + quoted("Station " + s.first) + ",\"translation\":" + vec(s.second) + "}"; kids += (kids.empty() ? "" : ",") + str(nodeCount++); }
     std::string js = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"speleokit\",\"extras\":{\"origin_east_north_up\":[" + num(m.origin.x) + "," + num(m.origin.y) + "," + num(m.origin.z) + "]" +
-        (m.natural ? ",\"note\":\"Only stations, shots and LRUD points are measured. Relief and formations are invented.\"" : "") + "}},\"scene\":0,\"scenes\":[{\"name\":" + quoted(m.title) + ",\"nodes\":[" + top + "," + str(nodeCount) + "]}],\"nodes\":[" +
+        (m.natural ? ",\"note\":\"Only stations, shots and LRUD points are measured. Relief is invented, and so are the formations in the mesh of that name.\"" : "") + "}},\"scene\":0,\"scenes\":[{\"name\":" + quoted(m.title) + ",\"nodes\":[" + top + "," + str(nodeCount) + "]}],\"nodes\":[" +
         nodes + ",{\"name\":\"Stations\",\"children\":[" + kids + "]}],\"materials\":[{\"name\":\"Rock\",\"doubleSided\":true,\"pbrMetallicRoughness\":{\"metallicFactor\":0,\"roughnessFactor\":0.9}},"
         "{\"name\":\"Line\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.8,0.1,0.1,1],\"metallicFactor\":0}},{\"name\":\"Calcite\",\"doubleSided\":true,\"pbrMetallicRoughness\":{\"metallicFactor\":0,\"roughnessFactor\":0.45}}],\"meshes\":[" +
         meshes + "],\"accessors\":[" + accessors + "],\"bufferViews\":[" + views + "],\"buffers\":[{\"byteLength\":" + str((long)bin.size()) + "}]}";
@@ -161,7 +360,7 @@ static std::string base64(const std::string &s)
 static std::string page(const Model &m, const std::string &lang)
 {
     auto vec = [](const Vec &v) { return num(v.x) + "," + num(v.y) + "," + num(v.z); };
-    std::string js = "{\"title\":" + quoted(m.title) + ",\"lang\":" + quoted(lang) + ",\"natural\":" + (m.natural ? "true" : "false") + ",\"length\":" + num(m.length, 1) +
+    std::string js = "{\"title\":" + quoted(m.title) + ",\"lang\":" + quoted(lang) + ",\"natural\":" + (m.natural ? "true" : "false") + ",\"forms\":" + str((long)m.forms) + ",\"length\":" + num(m.length, 1) +
         ",\"lo\":[" + vec(m.lo) + "],\"hi\":[" + vec(m.hi) + "],\"stations\":[";
     for (size_t i = 0; i < m.stations.size(); i++) js += (i ? "," : "") + std::string("[") + quoted(m.stations[i].first) + "," + vec(m.stations[i].second) + "," + vec(m.stand[i]) + "]";
     for (auto l : {std::make_pair("lines", &m.lines), std::make_pair("splays", &m.splays)}) {
@@ -207,10 +406,14 @@ int cmdModel(Command &c)
         if (ext != "stl") return c.fail("--scale is for .stl; the other formats are in metres", USAGE_ERROR);
     }
     const bool natural = c.has("natural");
-    for (const char *o : {"formations", "relief", "seed"}) if (c.has(o) && !natural) return c.fail(std::string("--") + o + " needs --natural", USAGE_ERROR);
-    const std::string density = c.get("formations", "few"), lang = c.get("lang");
-    if (density != "none" && density != "few" && density != "many") return c.fail("--formations is none, few or many", USAGE_ERROR);
+    for (const char *o : {"relief", "seed"}) if (c.has(o) && !natural) return c.fail(std::string("--") + o + " needs --natural", USAGE_ERROR);
+    const std::string density = c.get("formations", natural ? "few" : "notes"), lang = c.get("lang");
+    if (density != "notes" && density != "none" && density != "few" && density != "many") return c.fail("--formations is notes, none, few or many", USAGE_ERROR);
+    if (!natural && (density == "few" || density == "many")) return c.fail("--formations " + density + " needs --natural", USAGE_ERROR);
+    bool fromNotes = density != "none";
+    const bool inventing = density == "few" || density == "many";
     if (!lang.empty() && lang != "en" && lang != "tr") return c.fail("--lang is en or tr", USAGE_ERROR);
+    if (lang == "tr" && !c.has("encoding")) turkish = true;
     Look look;
     look.relief = c.number("relief", 1);
     look.seed = (unsigned)c.number("seed", 1);
@@ -228,7 +431,7 @@ int cmdModel(Command &c)
         if (!loadSurvex(in, r, model.title, c.out.diags, error)) return c.fail(error, FAILURE);
     }
     else {
-        if ((code = c.loadProjectArg()) || (code = c.compile(co, r))) return code;
+        if ((code = c.loadProjectArg()) || (code = mapFacts(c, {"sketch"})) || (code = c.compile(co, r))) return code;
         model.title = text(c.branch->title);
     }
     if (c.has("title")) model.title = c.get("title");
@@ -242,6 +445,50 @@ int cmdModel(Command &c)
     }
     if (r.components.size() > 1) c.out.diags.push_back({"info", "", "Only component " + str(comp) + " of " + str((long)r.components.size()) + " is in the model (see --component)", 0, 0});
 
+    std::vector<Seen> seen;
+    if (walls) {
+        Sketch sk;
+        if (c.has("sketch")) {
+            if ((code = readPlanSketch(c, r, sc, sk))) return code;
+            if (density != "none" || !c.has("formations")) collectSketch(sk, sc, 7, seen);
+        }
+        if (fromNotes || !c.has("formations")) {
+            if ((code = loadSettings(c))) return code;
+            const bool notes = fromNotes;
+            std::vector<NoteSign> noted, hidden;
+            fromNotes |= factsShow(c);
+            if (fromNotes && (code = noteSigns(c, r, sc, noted, &hidden, notes))) return code;
+            hiddenButSketched(c, r, sc, false, sk.items, hidden);
+            const size_t drawn = seen.size();
+            std::set<size_t> taken;
+            std::string flat;
+            for (auto &n : noted) {
+                const Vec p = sc.at.at(n.station) + n.by;
+                const std::string who = text(stationName(r, n.station)) + "=" + n.sign;
+                const bool more = n.fact && (n.height || n.radius || n.placed || n.big);
+                if (n.fact && (n.height || n.radius) && !stands(n.sign) && n.sign != "spring") Report::add(flat, who);
+                if (more) {   // the one that the sketch shows gets the size
+                    double best = 3;
+                    size_t at = 0;
+                    for (size_t i = 0; i < drawn; i++) {
+                        const double d = hypot(seen[i].at.x - p.x, seen[i].at.y - p.y) - seen[i].radius;
+                        if (seen[i].sign == n.sign && !seen[i].any && !taken.count(i) && d < best) { best = d; at = i; }
+                    }
+                    if (best < 3) {
+                        Seen &s = seen[at];
+                        taken.insert(at);
+                        s.who = who; s.big |= n.big; s.tall = n.height; s.wide = n.radius; s.placed = n.placed;
+                        if (n.placed) s.at = p;
+                        continue;
+                    }
+                }
+                else if (sketched(sk.items, n.sign, Vec(p.x, p.y))) continue;
+                seen.push_back({n.sign, p, n.big, !n.placed, 0, false, who, n.height, n.radius, n.placed});
+            }
+            if (!flat.empty()) c.out.diags.push_back({"info", "", "These have a size but no shape in the model, only a sign on the map: " + flat, 0, 0});
+        }
+    }
+
     Vec lo(1e18, 1e18, 1e18), hi(-1e18, -1e18, -1e18);
     auto grow = [&](const Vec &p) { lo = Vec(std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)); hi = Vec(std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)); };
     for (auto &kv : sc.at) grow(kv.second);
@@ -252,6 +499,7 @@ int cmdModel(Command &c)
     for (auto &kv : sc.at) shift(kv.second);
     for (auto &t : sc.tubes) { shift(t.a); shift(t.b); }
     for (auto &l : sc.legs) { shift(l.a); shift(l.b); }
+    for (auto &s : seen) shift(s.at);
     for (auto &s : sc.splays) { shift(s.a); shift(s.b); }
     for (auto &k : sc.cuts) { shift(k.left); shift(k.right); shift(k.up); shift(k.down); }
 
@@ -263,7 +511,9 @@ int cmdModel(Command &c)
     if (!(want >= 0.01 && want <= 10)) return c.fail("--cell is between 0.01 and 10 metres", USAGE_ERROR);
     Chambers chambers;
     Field field;
-    long features = 0, stalactites = 0, others = 0;
+    long stalactites = 0, others = 0, real = 0;
+    std::vector<std::pair<std::string, Vec>> features;
+    Report rep;
     std::vector<uint32_t> *surface = nullptr;
     double volume = 0, area = 0;
     bool closed = true;
@@ -272,22 +522,43 @@ int cmdModel(Command &c)
         field.build(sc.tubes, want, natural ? &look : nullptr);
         if (natural) openSight(sc, field);
         if (c.has("cell") && field.cell > want * 1.01) c.out.diags.push_back({"warning", "", "The cave is too large for that grid; " + num(field.cell, 2) + " m is used", 0, 0});
-        if (c.has("features") && (code = addFeatures(c, c.get("features"), r, sc, field, features))) return code;
+        if (c.has("features") && (code = addFeatures(c, c.get("features"), r, sc, field, look.seed, features))) return code;
+        std::string twice;
+        for (auto &f : features) {   // --features go before facts, notes and sketch
+            double best = 3;
+            size_t at = 0;
+            for (size_t i = 0; i < seen.size(); i++) { const double d = hypot(seen[i].at.x - f.second.x, seen[i].at.y - f.second.y); if (seen[i].sign == f.first && !seen[i].any && d < best) { best = d; at = i; } }
+            if (best >= 3) continue;
+            Report::add(twice, seen[at].who.empty() ? seen[at].sign + " of the sketch" : seen[at].who);
+            seen.erase(seen.begin() + at);
+        }
+        if (!twice.empty()) c.out.diags.push_back({"info", "", "Taken from --features instead: " + twice, 0, 0});
         model.meshes.emplace_back();
         model.meshes[0].name = "Passage";
         auto &p = model.meshes[0].p;
         auto &t = model.meshes[0].t;
         field.mesh(p, t);
-        if (natural && !features) dropBubbles(model.meshes[0]);
+        if (natural && features.empty()) dropBubbles(model.meshes[0]);
         if (t.empty()) return c.fail("the passage is too small for the grid; use a smaller --cell", FAILURE);
-        if (natural && density != "none") {
-            const auto all = formations(sc, field, model.meshes[0], density == "few" ? 0.25 : 1.2, look.seed);
-            for (auto &f : all) (f.kind == Formation::STALACTITE ? stalactites : others)++;
+        const std::vector<Formation> standing = standUp(seen, field, look.seed, rep);
+        real = (long)standing.size();
+        for (int turn = 0; turn < 2; turn++) {   // first the real ones, then the invented ones around them
+            if (turn && !(natural && inventing)) break;
+            std::vector<Formation> all = standing;
+            if (turn) {
+                all.clear();
+                for (auto &f : formations(sc, field, model.meshes[0], density == "few" ? 0.25 : 1.2, look.seed)) {
+                    bool room = true;
+                    for (auto &g : standing) room &= hypot(f.base.x - g.base.x, f.base.y - g.base.y) > 1.3 * (f.radius + g.radius) + 0.1 || fabs(f.base.z - g.base.z) > 8;
+                    if (room) all.push_back(f);
+                }
+                for (auto &f : all) (f.kind == Formation::STALACTITE ? stalactites : others)++;
+            }
             if (ext == "stl") {   // printed in one piece
                 long thin = 0;
                 for (auto &f : all) {
-                    if (f.radius < 1.2 * field.cell) { thin++; continue; }
-                    const double w = 2 * f.radius, h = f.kind == Formation::BOULDER ? w : f.height, over = f.kind == Formation::BOULDER ? w : 0.5 * f.radius + 0.3;
+                    if (f.thin() < 1.2 * field.cell) { thin++; continue; }
+                    const double w = 2 * f.radius * std::max(1.0, std::max(f.stretch.x, f.stretch.z)), h = f.kind == Formation::BOULDER ? w : f.height, over = f.kind == Formation::BOULDER ? w : 0.5 * f.radius + 0.3;
                     const bool down = f.kind == Formation::STALACTITE;
                     field.remove([&](const Vec &q) { return f.solid(q); }, f.base - Vec(w, w, down ? h : over), f.base + Vec(w, w, down ? over : h));
                 }
@@ -297,7 +568,7 @@ int cmdModel(Command &c)
             }
             else if (!all.empty()) {
                 Mesh m;
-                m.name = "Formations (invented)";
+                m.name = turn ? "Formations (invented)" : "Formations (from notes and sketch)";
                 m.calcite = true;
                 for (auto &f : all) addMesh(f, f.kind == Formation::BOULDER ? 0 : 0.6 * f.radius + field.cell, m);
                 model.meshes.push_back(std::move(m));
@@ -333,6 +604,7 @@ int cmdModel(Command &c)
     }
     for (auto &s : sc.splays) grow(s.b);
     model.natural = natural && walls;
+    model.forms = (real ? 1 : 0) + (stalactites + others ? 2 : 0);
     model.origin = origin; model.lo = lo; model.hi = hi;
     for (auto &l : sc.legs) { model.lines.push_back({l.a, l.b}); model.length += norm(l.b - l.a); }
     for (auto &s : sc.splays) model.splays.push_back({s.a, s.b});
@@ -417,12 +689,22 @@ int cmdModel(Command &c)
         add("points_inside_a_wider_part", str(inside));
         add("points_missed", str(points - on - inside));
     }
-    if (features) add("features", str(features));
+    if (!features.empty()) add("features", str((long)features.size()));
+    if (c.has("sketch") || fromNotes) add("formations_from_notes_and_sketch", str(real));
+    auto say = [&](const char *severity, const std::string &m) { c.out.diags.push_back({severity, "", m, 0, 0}); };
+    if (rep.assumed && rep.sized.empty()) say("info", "Formations from the notes and the sketch stand where they were seen; their sizes are assumed, and so is each single stone of an area of blocks");
+    else if (rep.assumed) say("info", "Formations from the notes and the sketch stand where they were seen; the sizes of " + str(rep.assumed) + " of them are assumed. The others are listed next");
+    if (!rep.sized.empty()) say("info", "Sizes from facts: " + rep.sized + ". A height or radius missing here follows from the other one");
+    if (!rep.cut.empty()) say("info", "Cut down, because the passage is lower there: " + rep.cut);
+    if (!rep.columns.empty()) say("info", "A column reaches from floor to roof, not the height given: " + rep.columns);
+    if (!rep.moved.empty()) say("warning", "Outside the modelled passage, so moved to the nearest place inside: " + rep.moved);
+    if (!rep.gone.empty()) say("warning", "Left out, because the place given is outside the modelled passage: " + rep.gone + ". Check at EAST,NORTH");
+    if (rep.lost) c.out.diags.push_back({"warning", "", str(rep.lost) + " formations of the sketch lie outside the modelled passage and are left out", 0, 0});
     if (natural && walls) {
         add("chambers_from_wall_shots", str((long)chambers.rooms.size()));
         add("invented_stalactites", str(stalactites));
         add("invented_other_formations", str(others));
-        c.out.diags.push_back({"info", "", "With --natural the walls between measured points and all formations are invented; do not take them for survey results", 0, 0});
+        c.out.diags.push_back({"info", "", "With --natural the walls between measured points" + std::string(inventing ? " and the formations not taken from notes or sketch" : "") + " are invented; do not take them for survey results", 0, 0});
     }
     return OK;
 }

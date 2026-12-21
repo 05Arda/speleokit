@@ -7,6 +7,8 @@
 #include "output.h"
 #include "review.h"
 
+int kmlFile(Command &c, std::string &kml);   // kml.cpp
+
 static bool exists(const std::string &p) { struct stat st; return !stat(p.c_str(), &st); }
 static bool isDir(const std::string &p) { struct stat st; return !stat(p.c_str(), &st) && S_ISDIR(st.st_mode); }
 static std::string absolute(const std::string &p)
@@ -270,9 +272,10 @@ int cmdExport(Command &c)
         return OK;
     }
 
-    if (c.args.size() < 3) return c.fail("usage: speleokit export <project.wpj> svg|pdf|png|emf|eps|shp|wrl|sef <output>", USAGE_ERROR);
+    if (c.args.size() < 3) return c.fail("usage: speleokit export <project.wpj> svg|pdf|png|emf|eps|kml|shp|wrl|sef <output>", USAGE_ERROR);
     const std::string path = absolute(c.arg(2));
     int code;
+    for (const char *o : {"at", "decl", "lang"}) if (c.has(o) && kind != "kml") return c.fail(std::string("--") + o + " is for kml", USAGE_ERROR);
     if (kind == "shp") {
         // Walls writes <base>_v, _s, _n, _f, _w, _p ... with .shp, .shx, .dbf and .prj
         static const Bit types[] = {{"vectors", 1}, {"stations", 2}, {"notes", 4}, {"flags", 8}, {"walls", 128}, {"lruds", 512}, {0, 0}};
@@ -308,12 +311,17 @@ int cmdExport(Command &c)
         return code;
     }
     const bool drawing = kind == "pdf" || kind == "png" || kind == "emf" || kind == "eps";
-    if (!drawing && kind != "svg" && kind != "wrl" && kind != "sef") return c.fail("export formats are svg, pdf, png, emf, eps, shp, wrl and sef", USAGE_ERROR);
-    if (drawing && !endsWith(path, ("." + kind).c_str())) return c.fail("the output name must end in ." + kind, USAGE_ERROR);
+    if (!drawing && kind != "svg" && kind != "kml" && kind != "wrl" && kind != "sef") return c.fail("export formats are svg, pdf, png, emf, eps, kml, shp, wrl and sef", USAGE_ERROR);
+    if ((drawing || kind == "kml") && !endsWith(path, ("." + kind).c_str())) return c.fail("the output name must end in ." + kind, USAGE_ERROR);
     for (const char *o : {"dpi", "tile", "overlap"}) if (c.has(o) && !drawing) return c.fail(std::string("--") + o + " does not apply to " + kind, USAGE_ERROR);
     if ((code = outputPath(c, path))) return code;
     const bool existed = exists(path);
     if (kind == "svg") code = exportSvg(c, path);
+    else if (kind == "kml") {
+        std::string data;
+        code = kmlFile(c, data);
+        if (code == OK) code = writeFile(c, path, data);
+    }
     else if (drawing) {
         char dir[] = "/tmp/speleokit-XXXXXX";
         if (!mkdtemp(dir)) return c.fail("cannot create a temporary directory", FAILURE);

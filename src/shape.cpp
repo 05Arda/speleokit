@@ -95,7 +95,7 @@ Scene makeScene(const Result &r, int component, double azimuth, long unrolled)
         Cut c;
         c.station = l.station;
         Vec p = sc.at.count(l.station) ? sc.at[l.station] : world[l.station], right(f.y, -f.x);
-        for (int i = 0; i < 4; i++) c.has[i] = known(l.dim[i]) && l.dim[i] > 0;
+        for (int i = 0; i < 4; i++) c.has[i] = (c.known[i] = known(l.dim[i])) && l.dim[i] > 0;
         c.left = p - right * (c.has[0] ? l.dim[0] : 0);
         c.right = p + right * (c.has[1] ? l.dim[1] : 0);
         c.up = p + Vec(0, 0, c.has[2] ? l.dim[2] : 0);
@@ -255,6 +255,24 @@ static double tubeValue(const Tube &t, const Vec &q)
     }
     return flat * (1 - v) + steep * v;
 }
+
+double outlineCell(const std::vector<Tube> &tubes, double size)
+{
+    const double usual = std::min(1.0, std::max(0.05, size / 250));
+    std::vector<double> half;
+    for (auto &t : tubes) if (!t.round && !t.room) half.push_back(t.size());
+    if (half.empty()) return usual;
+    std::nth_element(half.begin(), half.begin() + half.size() / 10, half.end());
+    const double narrow = half[half.size() / 10];
+    return narrow < 1.5 * usual ? std::max(std::min(usual, 0.1), std::min(usual, narrow / 2)) : usual;   // else narrow passages would tear
+}
+
+Vec fieldOrigin(const std::vector<Tube> &tubes)
+{
+    for (auto &t : tubes) if (std::max(fabs(t.a.x), std::max(fabs(t.a.y), fabs(t.a.z))) > 5000) return Vec(round(t.a.x), round(t.a.y), round(t.a.z));
+    return Vec();
+}
+std::vector<Tube> shifted(std::vector<Tube> tubes, const Vec &by) { for (auto &t : tubes) { t.a = t.a + by; t.b = t.b + by; } return tubes; }
 
 static uint64_t key(int i, int j, int k) { return ((uint64_t)(uint32_t)(i + (1 << 20)) << 42) | ((uint64_t)(uint32_t)(j + (1 << 20)) << 21) | (uint32_t)(k + (1 << 20)); }
 static void unkey(uint64_t v, int &i, int &j, int &k)

@@ -68,6 +68,9 @@ ok drop 0 'written: true' $W remove n.wpj LOST --write
 printf 'view plan\nstation 0 100,300\nstation 3 20,100\nwall 90,300 30,200 10,100\nstep 2:-1,0 2:1,0\nsymbol stalactite 1:0,0.5\nsymbol mine 2:0,0\ntext 60,50 Entrance\n' > sketch.txt
 ok map-symbol 4 'no symbol mine' $W map n.wpj n.svg --sketch sketch.txt
 mkdir sym; echo '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle id="c" cx="5" cy="5" r="4"/></svg>' > sym/mine.svg
+ok map-georeferenced 0 'plan: ' $W map cave.wpj far.svg
+ok map-georeferenced-walls 0 'id="plan-outline"' cat far.svg
+ok map-georeferenced-grid 0 '>46323' cat far.svg
 ok map 0 'plan_sketch_misfit_m' $W map n.wpj n.svg --sketch sketch.txt --symbols sym
 ok map-own-symbol 0 'id="mine-c"' cat n.svg
 ok map-unrolled 0 'Unrolled section from 0' $W map n.wpj u.svg --views section --section unrolled --start 0 --scale 1:250 --page A4

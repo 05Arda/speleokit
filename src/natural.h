@@ -4,13 +4,17 @@
 #include "shape.h"
 
 struct Formation {
-    enum Kind { STALACTITE, STALAGMITE, COLUMN, BOULDER } kind;
+    enum Kind { STALACTITE, STALAGMITE, COLUMN, BOULDER, CRYSTAL } kind;
     Vec base;               // where it leaves the rock; for a boulder its middle
     double height, radius;  // height goes down for a stalactite
     unsigned seed;
+    Vec stretch = Vec(1, 1, 1);         // of a boulder whose size is known
     Vec axis(double s) const;        // s: 0 at the base, 1 at the tip
     double width(double s) const;
     double solid(const Vec &p) const;   // negative inside
+    double thin() const;                // the radius that a grid has to catch
+    void fit(double wide, double tall); // boulder: this radius seen from above, on average, and this height from top to bottom; 0 keeps it
+    double top() const;                 // boulder: how far it reaches above base
 };
 struct Mesh {
     std::string name;

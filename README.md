@@ -5,7 +5,12 @@ adjusts surveys, draws maps to scale, and shows the cave in the browser. It need
 
 - **Data in**: notebook tables, Walls projects, SEF, Compass, Survex `.3d`, GPX, Garmin GPS
 - **Survey**: loop closure, blunder search, declination and UTM, reports, editing with a preview of every change
-- **Maps**: plan and (unrolled) section with outline, sketch, symbols and title block; SVG, PDF, PNG, EPS, EMF, printing at true scale
+- **Maps**: plan and (unrolled) section with outline, sketch, symbols and title block; SVG, PDF, PNG, EPS, EMF, printing at true scale. Two template
+  sheets (framed, or plain with logo and watermark), and template files to change their looks or make new ones
+- cross sections of the galleries on every map: at chosen stations or at all, estimated from the LRUDs or as drawn in the notebook
+- stalagmites, boulders, guano and water from the station notes and the notebook sketch, at their place on the map and in the 3D model
+- **Google Earth**: entrance, survey line, stations and passage outline on the satellite picture (KML)
+- corrections in plain words: "the stalagmite at c2 is 3 m high", "there is no guano" become facts that every later map and model follows
 - **3D**: a page that opens in any browser, Blender, 3D printing, and an optional rock-like illustration between the measured points
 
 It grew out of [Walls](https://github.com/wallscavesurvey/walls), the cave survey software by David McKenzie, and still compiles the
@@ -32,6 +37,12 @@ The original sources are not in this repository: the submodule `walls/` points t
 [wallscavesurvey/walls](https://github.com/wallscavesurvey/walls). If the submodule is empty, the Makefile looks for the
 Walls sources in the parent directory.
 
+## For LLM agents
+
+[AGENTS.md](AGENTS.md) is the guide. For Claude Code, install the skill once, from the repository folder:
+
+    ln -s "$PWD/skills/speleokit" ~/.claude/skills/speleokit
+
 ## Use
 
     build/speleokit summary  "Project.wpj"
@@ -41,8 +52,10 @@ Walls sources in the parent directory.
     build/speleokit export   "Project.wpj" svg map.svg
     build/speleokit export   "Project.wpj" svg side.svg --profile --view 40 --gradient depth
     build/speleokit export   "Project.wpj" shp out/cave
+    build/speleokit export   "Project.wpj" kml cave.kml
     build/speleokit enter    "Project.wpj" PAGE1 page1.csv --units cm --write
     build/speleokit map      "Project.wpj" sheet.svg --scale 1:200 --sketch sketch.txt
+    build/speleokit map      "Project.wpj" sheet.pdf --format framed --antet antet.txt
     build/speleokit render   sheet.svg sheet.pdf --tile A4
     build/speleokit model    "Project.wpj" cave.html --natural
     build/speleokit model    survex.3d cave.html
@@ -72,7 +85,7 @@ projects with Turkish text (the default is cp1252).
 | Project tree | `src/project.cpp`: **port** of the logic in `Prjdoc.cpp` |
 | Segment tree, replacements for window classes | `src/review.cpp`, `compat/review/review_shim.h`: **new** |
 | Project and survey editing, geographic commands | `src/edit.cpp`, `src/geo.cpp`: **new** (calculations by `wallmag.cpp`) |
-| Notebook tables, map sheet, 3D model | `enter` in `src/edit.cpp`, `src/map.cpp`, `src/model.cpp`, `src/shape.cpp`, `src/natural.cpp`, `src/survex.cpp`, `src/viewer.html`: **new**; they use the stations and LRUDs that the engine computed |
+| Notebook tables, map sheet, Google Earth, 3D model | `enter` in `src/edit.cpp`, `src/map.cpp`, `src/kml.cpp`, `src/sheet.cpp`, `src/style.cpp`, `src/cuts.cpp`, `src/model.cpp`, `src/shape.cpp`, `src/natural.cpp`, `src/survex.cpp`, `src/viewer.html`: **new**; they use the stations and LRUDs that the engine computed |
 | Colors by depth, date and F-ratio | `Gradient.cpp`; its setup in `src/review.cpp` follows `compile.cpp` and `graphics.cpp` |
 | GPS data to a project, Garmin download | `wallgps.c`, `garmin.c`, `gpsutil.c`; serial port and GPX reader in `src/gps_port.c`, `src/gps.cpp`: **new** |
 | PDF, PNG, EPS, EMF, tiled sheets, printing | `src/render.cpp`: **new**; `rsvg-convert` interprets the SVG |

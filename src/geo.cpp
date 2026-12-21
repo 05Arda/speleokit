@@ -70,6 +70,36 @@ bool makeReference(double lat, double lon, int elev, const std::string &datum, P
     return true;
 }
 
+bool toWgs84(double &lat, double &lon, int datum)
+{
+    const int wgs = MF_WGS84();
+    if (datum == wgs) return true;
+    MD.datum = datum;
+    MD.format = 0;
+    MD.elev = 0;
+    setDegrees(MD.lat, lat);
+    setDegrees(MD.lon, lon);
+    if (MF(MAG_CVTDATUM + wgs)) return false;
+    lat = MD.lat.fdeg * MD.lat.isgn;
+    lon = MD.lon.fdeg * MD.lon.isgn;
+    return true;
+}
+
+bool declinationAt(double lat, double lon, double elev, int y, int m, int d, double &decl)
+{
+    if (!loadMagModel()) return false;
+    const MAGDATA keep = MD;   // the engine may be in the middle of a survey
+    MD.format = 0;
+    MD.elev = (int)lround(elev);
+    MD.y = y; MD.m = m; MD.d = d;
+    setDegrees(MD.lat, lat);
+    setDegrees(MD.lon, lon);
+    const bool ok = !MF(MAG_GETDECL);
+    decl = MD.decl;
+    MD = keep;
+    return ok;
+}
+
 int cmdGeo(Command &c)
 {
     if (!loadMagModel()) return c.fail("cannot load the geomagnetic model", FAILURE);

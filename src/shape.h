@@ -29,6 +29,7 @@ struct Tube {
     double size() const;  // mean half-width
 };
 double smoothStep(double a, double b, double x);
+double outlineCell(const std::vector<Tube> &tubes, double size);   // grid for the outline of a cave that is size metres across
 
 // A chamber seen from one station by wall shots all around.
 struct Room {
@@ -49,7 +50,7 @@ double noise(const Vec &p, unsigned seed);   // smooth, -1 to 1, a feature about
 
 struct Leg { long from, to; Vec a, b; };                       // a shot as drawn
 struct Splay { long station; Vec a, b; };                      // a wall shot as drawn
-struct Cut { long station; Vec left, right, up, down; bool has[4]; };   // a measured LRUD as drawn
+struct Cut { long station; Vec left, right, up, down; bool has[4], known[4] = {}; };   // a measured LRUD as drawn; has: more than 0
 
 // One component of the survey in view coordinates.
 struct Scene {
@@ -65,6 +66,10 @@ struct Scene {
 Scene makeScene(const Result &r, int component, double azimuth, long unrolled);
 double mainAzimuth(const Result &r, int component);   // horizontal direction of the greatest extent
 long highestStation(const Result &r, int component);
+
+// Field counts from 0 and does not reach UTM coordinates: where to put 0 for these tubes. No shift if they are near enough.
+Vec fieldOrigin(const std::vector<Tube> &tubes);
+std::vector<Tube> shifted(std::vector<Tube> tubes, const Vec &by);
 
 // Signed values on a sparse grid: negative inside the passage.
 class Field {
