@@ -24,7 +24,8 @@ struct Mesh {
     std::vector<float> rgb;
 };
 
-struct Chambers { std::vector<std::unique_ptr<Room>> rooms; };   // owns what the tubes point to
+struct Shaft { long station; double up, down; };                // how far the shots reach that a chamber was not raised to
+struct Chambers { std::vector<std::unique_ptr<Room>> rooms; std::vector<Shaft> shafts; };   // rooms: owns what the tubes point to
 void naturalShape(Scene &sc, Look &look, Chambers &keep);        // replaces sc.tubes
 void openSight(const Scene &sc, Field &field);                   // nothing may stand in a measured line
 void dropBubbles(Mesh &m);      // closed bits that relief split off the passage

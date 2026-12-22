@@ -702,6 +702,22 @@ int cmdModel(Command &c)
     if (rep.lost) c.out.diags.push_back({"warning", "", str(rep.lost) + " formations of the sketch lie outside the modelled passage and are left out", 0, 0});
     if (natural && walls) {
         add("chambers_from_wall_shots", str((long)chambers.rooms.size()));
+        std::vector<std::pair<double, std::string>> far_;   // the furthest first
+        for (auto &k : chambers.shafts) {
+            const double most = std::max(k.up, k.down);
+            if (most < 3) continue;   // a bump in the roof is no chimney
+            std::string one = text(stationName(r, k.station));
+            if (k.up >= 3) one += " " + num(k.up, 0) + " m up";
+            if (k.down >= 3) one += std::string(k.up >= 3 ? "," : "") + " " + num(k.down, 0) + " m down";
+            far_.push_back({-most, one});
+        }
+        std::sort(far_.begin(), far_.end());
+        if (!far_.empty()) {
+            std::string list;
+            for (size_t i = 0; i < far_.size() && i < 12; i++) list += (i ? "; " : "") + far_[i].second;
+            if (far_.size() > 12) list += "; and " + str((long)far_.size() - 12) + " more stations";
+            c.out.diags.push_back({"info", "", "Shots far above or below a chamber are drawn as narrow passages, not as a higher chamber: " + list + ". If the chamber really is that high, give it in U or D of the station", 0, 0});
+        }
         add("invented_stalactites", str(stalactites));
         add("invented_other_formations", str(others));
         c.out.diags.push_back({"info", "", "With --natural the walls between measured points" + std::string(inventing ? " and the formations not taken from notes or sketch" : "") + " are invented; do not take them for survey results", 0, 0});

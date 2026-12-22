@@ -116,6 +116,30 @@ $W model room.wpj a.glb --natural --cell 0.25 --seed 5 > /dev/null 2>&1; $W mode
 ok natural-same-seed 0 'same' sh -c 'cmp a.glb b.glb && echo same'
 ok natural-other-seed 1 'differ' cmp a.glb c.glb
 ok natural-needed 2 'needs --natural' $W model room.wpj x.glb --formations many
+# A chimney or a pit measured with one steep shot does not raise the whole chamber with it
+chamber() {   # name, up of the passage, the shots beside those to the walls
+    printf 'From,To,Distance,Clino,Compass,L,R,U,D,Note\nC1,C2,8,0,90,2,2,%s,1,\nC2,ws,12,0,0,,,,,\nC2,ws,12,0,60,,,,,\nC2,ws,11,0,130,,,,,\nC2,ws,12,0,200,,,,,\nC2,ws,11,0,290,,,,,\n%b' "$2" "$3" > "$1.csv"
+    mkdir "$1" && (cd "$1" && $W new c.wpj C && $W enter c.wpj C "../$1.csv" --units m --write && $W model c.wpj c.obj --natural --formations none --cell 0.4 > ../"$1.out" 2>&1) > /dev/null 2>&1
+}
+volume() { sed -n 's/^volume_m3_estimate: //p' "$1.out"; }
+grew() { awk -v a="$(volume "$2")" -v b="$(volume "$1")" -v most="$3" 'BEGIN { exit !(b > 0 && a <= most * b) }' && echo small || echo "$(volume "$1") became $(volume "$2")"; }
+chamber low 2 ''
+chamber chimney 2 'C2,ws,59,86,45,,,,,\n'
+chamber pit 2 'C2,ws,59,-86,45,,,,,\n'
+chamber slant 2 'C2,ws,30,55,45,,,,,\n'
+chamber dome 2 'C2,ws,8,86,45,,,,,\n'
+chamber hall 20 'C2,ws,20,86,45,,,,,\n'
+ok chimney-small 0 'small' grew low chimney 1.3
+ok chimney-reached 0 'points_missed: 0' cat chimney.out
+ok chimney-height 0 'x 60.' grep size_m chimney.out
+ok chimney-said 0 'C2 59 m up' cat chimney.out
+ok pit-small 0 'small' grew low pit 1.3
+ok pit-said 0 'C2 59 m down' cat pit.out
+ok slant-small 0 'small' grew low slant 1.3
+no_shaft() { ! grep -q 'm up' "$1.out" && echo none; }
+ok dome-raises 0 'became' grew low dome 1.3
+ok dome-silent 0 'none' no_shaft dome
+ok hall-silent 0 'none' no_shaft hall
 xyz() { printf "\\$(printf %03o $(($1 & 255)))\\$(printf %03o $(($1 >> 8)))\\000\\000"; }
 at() { xyz $1; xyz $2; xyz $3; }
 { printf 'Survex 3D Image File\nv8\nTEST CAVE\n@0\n\000\000\017'; at 0 0 0; printf '\140'; at 1000 0 100; printf '\140'; at 1000 800 100

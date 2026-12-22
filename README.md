@@ -133,7 +133,8 @@ import. These run, and a SEF round trip of Kaua keeps all 1493 vectors and 990 s
 not compared with a Walls screen; reading colors that Walls saved in an `.NTAC` file was not tried with a real one), the GPS download (with a
 simulated Garmin receiver, not a real one), EMF (opened in LibreOffice), and printing (with a stand-in for `lp`, not on a printer).
 
-`model --natural` is an illustration: curved walls, level floors, chambers drawn from wall shots, uneven rock and formations. It keeps to the measured
+`model --natural` is an illustration: curved walls, level floors, chambers drawn from wall shots, uneven rock and formations; a single shot up a chimney
+or down a pit stays a narrow shaft and does not raise the chamber. It keeps to the measured
 points (the output counts how many the wall goes through and misses), everything else is invented, and the page and the `.glb` say so.
 
 The map sheet and the 3D model have no counterpart in Walls. Their walls pass through the measured LRUD points; between stations they are

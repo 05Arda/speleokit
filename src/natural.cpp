@@ -132,18 +132,27 @@ void naturalShape(Scene &sc, Look &look, Chambers &own)
             const double *d = sc.legs[i].from == kv.first ? t.da : t.db;
             up = std::max(up, d[2]); down = std::max(down, d[3]);
         }
+        const double roof = up, floor_ = down;   // as the passage was measured
         const Vec here = sc.at[kv.first];
         std::vector<Vec> tips;
         for (size_t i : kv.second) tips.push_back(sc.splays[i].b - here);
         for (auto &c : sc.cuts) if (c.station == kv.first) { if (c.has[0]) tips.push_back(c.left - here); if (c.has[1]) tips.push_back(c.right - here); }
-        for (auto &v : tips) if (fabs(v.z) > 1.5 * hypot(v.x, v.y)) { if (v.z > 0) up = std::max(up, v.z); else down = std::max(down, -v.z); }
-        for (auto &v : tips) if (fabs(v.z) <= 1.5 * hypot(v.x, v.y)) {   // these have to lie on the wall between floor and roof
+        auto steep = [](const Vec &v) { return fabs(v.z) > 1.5 * hypot(v.x, v.y); };
+        // One height serves the whole floor of a chamber, so a shot up a chimney or down a pit must not set it: no shot takes the
+        // chamber further than the passage was measured to go, or than half of the wall shots are away.
+        std::vector<double> away;
+        for (auto &v : tips) if (!steep(v) && hypot(v.x, v.y) >= 0.05) away.push_back(hypot(v.x, v.y));
+        std::sort(away.begin(), away.end());
+        const double middle = away.empty() ? 0 : (away[(away.size() - 1) / 2] + away[away.size() / 2]) / 2;
+        auto beyond = [&](const Vec &v) { return (steep(v) ? fabs(v.z) : fabs(v.z) / 0.8) > std::max(v.z < 0 ? floor_ : roof, middle); };
+        for (auto &v : tips) if (steep(v) && !beyond(v)) { if (v.z > 0) up = std::max(up, v.z); else down = std::max(down, -v.z); }
+        for (auto &v : tips) if (!steep(v) && !beyond(v)) {   // these have to lie on the wall between floor and roof
             double &h = v.z < 0 ? down : up;
             if (fabs(v.z) > 0.8 * h) h = fabs(v.z) / 0.8;
         }
         for (auto &v : tips) {
             const double r = hypot(v.x, v.y), p = v.z < 0 ? 3.5 : 2.3;
-            if (fabs(v.z) > 1.5 * r || r < 0.05) continue;
+            if (steep(v) || r < 0.05 || beyond(v)) continue;
             room->wall.push_back({atan2(v.y, v.x), r / pow(1 - pow(fabs(v.z) / (v.z < 0 ? down : up), p), 1 / p)});
         }
         std::sort(room->wall.begin(), room->wall.end());
@@ -155,7 +164,8 @@ void naturalShape(Scene &sc, Look &look, Chambers &own)
             for (size_t i : kv.second) {   // a passage that ends round, with its end at the measured point
                 Tube t = sc.tubes[sc.legs.size() + i];
                 const double len = norm(t.b - t.a);
-                for (size_t k : at[kv.first]) {   // as roomy as the passage it leaves, if it is long
+                const Vec d_ = t.b - t.a;   // up a chimney or down a pit it stays narrow
+                if (!(fabs(d_.z) > hypot(d_.x, d_.y) && fabs(d_.z) > (d_.z < 0 ? floor_ : roof))) for (size_t k : at[kv.first]) {   // as roomy as the passage it leaves, if it is long
                     const double *d = sc.legs[k].from == kv.first ? sc.tubes[k].da : sc.tubes[k].db;
                     t.da[0] = std::max(t.da[0], std::min(0.7 * std::min(d[0] + d[1], d[2] + d[3]) / 2, 0.15 * len));
                 }
@@ -176,6 +186,16 @@ void naturalShape(Scene &sc, Look &look, Chambers &own)
             room->most = std::max(room->most, b.second);
         }
         room->up = up; room->down = down;
+        Shaft shaft{kv.first, 0, 0};
+        for (size_t i : kv.second) {   // what the chamber was not raised to is reached by a narrow passage of its own
+            const Vec v = sc.splays[i].b - here;
+            if (!beyond(v)) continue;
+            Tube one = sc.tubes[sc.legs.size() + i];
+            one.group = (int)(sc.legs.size() + i);
+            out.push_back(one);
+            if (v.z > 0) shaft.up = std::max(shaft.up, v.z); else shaft.down = std::max(shaft.down, -v.z);
+        }
+        if (shaft.up > 0 || shaft.down > 0) own.shafts.push_back(shaft);
         Tube t;
         t.a = t.b = here;
         t.right = t.ra = t.rb = Vec(1, 0);

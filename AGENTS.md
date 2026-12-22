@@ -289,6 +289,10 @@ in metres from the station; formations find floor and roof themselves.
 around a station into one chamber (without it they are separate tubes). `--formations few` (its default) or `many` adds invented stalactites, stalagmites, columns and
 boulders, never in a measured line. `--relief 0..3` is the unevenness, `--seed N` another variant; the same seed gives the same cave.
 
+A chamber has one roof and one floor, so a single shot must not set them: no wall shot takes a chamber further up or down than U or D of the station,
+or than half of the wall shots are away. What reaches further (a chimney, a pit) is a narrow passage of its own, and the output names the station. A real
+high chamber needs its height in U or D. **Do not fill U or D from a chimney or pit shot**: that raises the passage on every map and model.
+
 - Only stations, LRUD points and wall shots are measured. Tell the user that the rest is invented, and never take volumes, widths or formations from it.
 - `points_missed` counts measured points the wall does not reach. If it is not 0, look for a wrong LRUD first.
 - For formations of known size use a fact, or `--features`, which replaces the same formation of facts, notes and sketch within 3 m;
