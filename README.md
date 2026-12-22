@@ -7,7 +7,8 @@ adjusts surveys, draws maps to scale, and shows the cave in the browser. It need
 - **Survey**: loop closure, blunder search, declination and UTM, reports, editing with a preview of every change
 - **Maps**: plan and (unrolled) section with outline, sketch, symbols and title block; SVG, PDF, PNG, EPS, EMF, printing at true scale. Two template
   sheets (framed, or plain with logo and watermark), and template files to change their looks or make new ones
-- cross sections of the galleries on every map: at chosen stations or at all, estimated from the LRUDs or as drawn in the notebook
+- cross sections of the galleries on every map: at chosen stations or at all, estimated from LRUDs and wall shots or as drawn in the notebook, with the
+  ground, water, rocks and formations known there; `cuts` lists the stations worth one, those that the notes ask for first
 - stalagmites, boulders, guano and water from the station notes and the notebook sketch, at their place on the map and in the 3D model
 - **Google Earth**: entrance, survey line, stations and passage outline on the satellite picture (KML)
 - corrections in plain words: "the stalagmite at c2 is 3 m high", "there is no guano" become facts that every later map and model follows
@@ -53,9 +54,11 @@ Walls sources in the parent directory.
     build/speleokit export   "Project.wpj" svg side.svg --profile --view 40 --gradient depth
     build/speleokit export   "Project.wpj" shp out/cave
     build/speleokit export   "Project.wpj" kml cave.kml
+    build/speleokit cuts     "Project.wpj" --limit 20
     build/speleokit enter    "Project.wpj" PAGE1 page1.csv --units cm --write
     build/speleokit map      "Project.wpj" sheet.svg --scale 1:200 --sketch sketch.txt
     build/speleokit map      "Project.wpj" sheet.pdf --format framed --antet antet.txt
+    build/speleokit map      "Project.wpj" sheet.pdf --format plain --page A1 --detail 1:500   # overview and detail sheets
     build/speleokit render   sheet.svg sheet.pdf --tile A4
     build/speleokit model    "Project.wpj" cave.html --natural
     build/speleokit model    survex.3d cave.html
@@ -85,7 +88,7 @@ projects with Turkish text (the default is cp1252).
 | Project tree | `src/project.cpp`: **port** of the logic in `Prjdoc.cpp` |
 | Segment tree, replacements for window classes | `src/review.cpp`, `compat/review/review_shim.h`: **new** |
 | Project and survey editing, geographic commands | `src/edit.cpp`, `src/geo.cpp`: **new** (calculations by `wallmag.cpp`) |
-| Notebook tables, map sheet, Google Earth, 3D model | `enter` in `src/edit.cpp`, `src/map.cpp`, `src/kml.cpp`, `src/sheet.cpp`, `src/style.cpp`, `src/cuts.cpp`, `src/model.cpp`, `src/shape.cpp`, `src/natural.cpp`, `src/survex.cpp`, `src/viewer.html`: **new**; they use the stations and LRUDs that the engine computed |
+| Notebook tables, map sheet, Google Earth, 3D model | `enter` in `src/edit.cpp`, `src/map.cpp`, `src/kml.cpp`, `src/sheet.cpp`, `src/detail.cpp`, `src/style.cpp`, `src/cuts.cpp`, `src/cutfill.cpp`, `src/cutplaces.cpp`, `src/model.cpp`, `src/shape.cpp`, `src/halls.cpp`, `src/smooth.cpp`, `src/natural.cpp`, `src/survex.cpp`, `src/viewer.html`: **new**; they use the stations and LRUDs that the engine computed |
 | Colors by depth, date and F-ratio | `Gradient.cpp`; its setup in `src/review.cpp` follows `compile.cpp` and `graphics.cpp` |
 | GPS data to a project, Garmin download | `wallgps.c`, `garmin.c`, `gpsutil.c`; serial port and GPX reader in `src/gps_port.c`, `src/gps.cpp`: **new** |
 | PDF, PNG, EPS, EMF, tiled sheets, printing | `src/render.cpp`: **new**; `rsvg-convert` interprets the SVG |
@@ -133,8 +136,9 @@ import. These run, and a SEF round trip of Kaua keeps all 1493 vectors and 990 s
 not compared with a Walls screen; reading colors that Walls saved in an `.NTAC` file was not tried with a real one), the GPS download (with a
 simulated Garmin receiver, not a real one), EMF (opened in LibreOffice), and printing (with a stand-in for `lp`, not on a printer).
 
-`model --natural` is an illustration: curved walls, level floors, chambers drawn from wall shots, uneven rock and formations; a single shot up a chimney
-or down a pit stays a narrow shaft and does not raise the chamber. It keeps to the measured
+Wall shots of neighbouring stations are joined to halls and high galleries, on maps and in the model. A single shot up a chimney or down a pit
+stays a tapering shaft of guessed width, and a station far above the ground stands on guessed blocks or a ledge; the output lists both.
+`model --natural` is an illustration: curved walls, level floors, uneven rock and formations. It keeps to the measured
 points (the output counts how many the wall goes through and misses), everything else is invented, and the page and the `.glb` say so.
 
 The map sheet and the 3D model have no counterpart in Walls. Their walls pass through the measured LRUD points; between stations they are

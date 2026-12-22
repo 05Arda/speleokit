@@ -19,6 +19,9 @@ Exit codes: 0 ok, 1 survey errors, 2 usage, 3 failure, 4 not found.
 | "make it look different", a new template | a template file (below) |
 | to finish it in Affinity or Illustrator | the `.svg` of the same command |
 | to print or send | the `.pdf`; a `.png` to show in the chat |
+| a long cave: the output says `overview: true` | the overview with its detail sheets: `--detail 1:500` (see "Overview and detail sheets") |
+| one stretch large, "show me the part around 12" | `--around 12` or `--around 12,20` |
+| cross sections at the right places | `cuts P`, then choose (see Cross sections) |
 | every cross section | a second file with `--cuts all`, or `fact P "map cuts" all` |
 | a 3D model, "what does it look like" | `model P cave.html --lang tr` (add `--natural` only if asked for a realistic one, and say what is invented) |
 | Google Earth, "where is it on the surface" | `export P kml cave.kml --lang tr` |
@@ -33,6 +36,10 @@ Render and look at every sheet before you hand it over.
 - **On the sheet**: cave name, place, length and depth, survey date and surveyors, who drew it, scale bar, north arrow with its kind (magnetic,
   geographic or grid), legend, plan and section, cross sections with their places marked on the plan. `framed` adds coordinates with their datum,
   survey grade and archive number. What is blank is listed in the output: ask for it, never fill it in yourself.
+- **At first glance**: are the course and shape of the passage visible, white between two thin walls, or is it a black line? Look at the whole page, then at crops at
+  full resolution. Does anything lie on something else: a sign on a wall, a name on a height, a leader line through a text? The output tells what it could not place
+  (`signs found no room`, `names of the sketch touch something`, `overview: true`): a larger scale, larger paper or detail sheets help, not a smaller sign.
+  Is most of the page empty? Leave out `--scale` and let it choose the largest that fits `--page`.
 - **Against the notebook**: left and right not swapped, no compass reading turned by 180 degrees, LRUDs at the right station, units (cm or m) right,
   every note's formation there, names of places there.
 - **Told to the user**: walls between stations and cross sections without a drawing are estimates; which facts are assumed; which parts you guessed.
@@ -114,13 +121,38 @@ The usual job: photos of notebook pages in, a map sheet and a 3D model out.
 ### Cross sections
 
 `map --cuts 3,7,12` (every format) marks the places on the plan and draws the sections in a layer of their own (`cut-marks`, `cross-sections`).
-`--cuts auto` chooses up to four along the cave, the default of `framed` and `plain`; the default format has none unless you ask. `--cuts all` takes every
-station with a complete LRUD in the order of the survey, `--cuts none` leaves out all.
+`--cuts auto` takes every station whose note asks for a section and fills up to four with the best of `cuts`, the default of `framed` and `plain`; the default
+format has none unless you ask. `--cuts all` takes every station where one is possible in the order of the survey, `--cuts none` leaves out all.
+
+**Choose the places yourself**, do not leave it to `auto` when you can read the notes:
+
+1. `speleokit cuts P --json` (`--limit N`, `--branch`, `--component`, `--sketch`): the stations worth a section, best first, spread along the cave, with
+   the text of the note, the reasons, what speaks against it, and whether a section is possible (`possible`: `LRUD`, `wall shots`, `drawn` or `no`).
+2. Read all notes (`speleokit notes P`), not only the ranking: it knows some Turkish and English words, no typing errors and no meaning.
+3. Take the stations whose notes ask for one ("kesit", "section"): surveyors write that where they want it.
+4. Then those that show something: a formation, a ledge, a big rock, water, a hall, a narrow place, a clear change of shape.
+5. Spread them, about one per distinct part of the cave. Leave out dead ends, pitches and a second one beside a better one.
+6. Look at the result at full size, and say in your answer why each was chosen. Notes that ask for a section that is not on the sheet are listed in the output.
 
 - Up to 26 are called A-A', B-B'...; with `all`, or more than 26, they have the names of their stations on the plan and at the section.
 - They wrap into rows. The sheet gets larger or its scale smaller to make room; with `--page` and `--scale` both given it may not fit (exit code 2).
-  `cross_section_scale` in the output, and the heading on the sheet, tell when the sections have another scale than the sheet.
-- Without a sketch a section is the LRUD with a smooth line between: an **estimate**. The legend and `cross_sections_estimated_from_lrud` say so.
+  In a corner that the drawing leaves free they stand beside it.
+  `cross_section_scale` in the output, and the heading on the sheet, tell when the sections have another scale than the sheet. If a hall stands beside narrow
+  passages and there is something to see in them, some have a scale of their own, printed below them (`cross_sections_at_another_scale`).
+- Without a sketch a section is an **estimate**: the passage as the model has it, cut in the plane of left and right. The legend and
+  `cross_sections_estimated_from_lrud` say so. Where a passage runs on in that plane the line stays open.
+- **Wall shots all around in one plane** (at least 8, no gap over 100 degrees) are a measured section: the outline then runs from shot to shot
+  (`cross_sections_outlined_by_wall_shots`), and the section turns up to 40 degrees into their plane (reported). Between the shots it is still a guess.
+- A station with an incomplete LRUD can have one if wall shots show the other sides; else `--cuts` refuses it (exit code 2).
+- **What an estimated section shows inside** (`--cut-content none` or fact `"map cut-content" none` leaves it empty): what notes, facts, plan and long
+  section of the sketch have at most 2 m before or behind its plane. Ground along the floor, water with a level surface, rocks standing on the floor, stalagmites
+  and crystals on it, stalactites, straws and curtains on the roof, columns between, flowstone on a wall. `cross_section_content` lists it with its source.
+  - Left and right come from the plan or from `at EAST,NORTH` of a fact. What is only in a note stands where there is room, and the output says that this is
+    assumed: tell the user, or ask on which side it is.
+  - A size from a fact is drawn at the scale of the section, everything else as a sign that can be read. Depth of water and height of a rock are listed as
+    not known unless the long section or a fact has them.
+  - `--formations none` leaves out what the notes say, and the default format reads notes only with `--formations notes`, as on the plan.
+  - A section drawn in the sketch stays as drawn; put into it what belongs there.
 - **If the notebook shows a section, draw it**: `view cut STATION` in the sketch file. Points are only `STATION:dx,dy`, metres from that station, dx to the
   right as seen looking along the survey (the side where R was measured), dy up. Words: `wall presumed line boulder water symbol text`. One `wall` goes around and closes
   itself; with a `presumed` line for the rest it stays open. It replaces the estimate, needs no LRUD, and is on the sheet without `--cuts`
@@ -137,7 +169,8 @@ station with a complete LRUD in the order of the survey, `--cuts none` leaves ou
 ### Sheet
 
 `--section 130` is the direction to the right on the section, `--section unrolled --start 0` the passage unrolled along its course (Walls itself
-cannot do that). `--scale 1:200 --page A3` fix the scale and paper; otherwise they are chosen. `--zero STATION` sets height 0, for example the entrance.
+cannot do that). `--scale 1:200 --page A3` fix the scale and paper; otherwise they are chosen. In `framed` and `plain`, if both are given and the drawing does not fit,
+with or without cross sections, the command fails (exit code 2) and names the largest scale that fits. With only `--page` it takes that one. `--zero STATION` sets height 0, for example the entrance.
 
 ### Framed sheet
 
@@ -172,8 +205,8 @@ The words printed on the sheet are Turkish; write names with their Turkish lette
 - Unknown fields stay blank and are listed in the output.
   **Ask the user for them; never invent a place, coordinate, archive number or name.**
 - Length, deepest and highest point, passage heights (^), depths (boxed), sloping floor (arcs, from the shots) and cross sections are drawn from
-  the survey. Cross sections are the LRUDs with a smooth line between: estimates, like the walls.
-- `--cuts` names the stations for cross sections (see above); without it up to four are chosen.
+  the survey. Cross sections are estimates, like the walls, unless the sketch or a ring of wall shots has them (see above).
+- `--cuts` names the stations for cross sections (see above); without it those that the notes ask for and the best others, up to four, are chosen.
 - The legend explains only the signs on the sheet, always in the same order; `--legend full` shows all. `--survey-line` adds the survey line, `--slope none`
   leaves the arcs out.
 
@@ -190,6 +223,33 @@ drawing, coordinates, scale with north, and legend; a watermark across the page.
 
 - Lines nobody filled in are left out. Shots that go down 5 m or more almost vertically are marked `M 20` on the section: that is the length of the drop
   between two stations, not of the rope.
+
+### Overview and detail sheets
+
+In `framed` and `plain` lines and signs follow the size of the passage on the paper. `passage_width_on_paper_mm` in the output is the width that half of
+the passage (by length) does not reach.
+
+- Walls are a quarter as wide as the narrow passages (the width a quarter of the passage does not reach) and between 0.18 mm and the usual 0.65 mm or so. Where even
+  that would close a passage, its walls are drawn a little outside their place, so that white stays between them. The width of a passage on a small sheet is not for measuring.
+- Signs shrink to 2 mm at least. One that does not fit in the passage stands beside it, with a thin line to its place; equal signs side by side become one.
+  Names of the sketch move off walls and signs, with a line to their place if they get far. A stream has arrows only where they fit.
+- If half of the passage is narrower on paper than a sign, the sheet is an **overview**: walls, names, heights and section marks, no signs. The output says so, lists what
+  was left out and suggests a scale for details. `--overview off` draws the signs anyway, `--overview on` never.
+
+      speleokit map cave.wpj cave.pdf --format plain --page A1 --detail 1:500
+
+This writes the overview `cave.pdf` with a numbered dashed frame for each part, and `cave-1.pdf`, `cave-2.pdf`... at 1:500. It works for svg, pdf and png and with
+`--sketch`, facts, `--cuts` and templates; `--page` and `--scale` belong to the overview.
+
+- Together the details show every station once, with all signs, their part of the long section and their cross sections (same letters as on the overview).
+  The cave is cut along its course, at narrow places with few passages, not by a grid. Each sheet says `Detay 1/5` and has a small key map.
+- Where a part ends, a dashed line has the number of the next sheet (`Detay 2`). The walls go on for 15 mm beyond it, and the passages of other parts are thin and grey:
+  lay the sheets on each other there.
+- The table `details` in the output gives file, scale, paper, length, cross sections and stations of each sheet. Look at every one of them.
+- Each detail gets the smallest paper that fits, up to A3; A2 or A1 if there would be more than 12 sheets. `--detail-page A3` gives all the same paper. Detail sheets always have signs.
+- Files that exist need `--force`. If an earlier run made more sheets, a warning names the first that is left over.
+- `--around 12,20` makes one sheet of the way between these stations and what lies within 40 mm of it on paper, at 1:500 unless `--scale` is given. Short
+  side shots that would be left over in the same room come along.
 
 ### Templates: changing how a sheet looks
 
@@ -248,6 +308,7 @@ the survey notes for it. `facts PROJECT` lists them.
 | "The stone at c5 is 2 m wide", "...is huge" | `"formation c5 boulders" "width 2"`, `"formation c5 boulders" big` |
 | "The cave is called ...", "it is in Antalya", "measured by A. B.", "on 14 June 2025" | `"sheet ad" "..."`, `"sheet il" Antalya`, `"sheet olcenler" "A. B."`, `"sheet tarih" 14.06.2025` (printed as written; also ilce koy pafta cizenler arsiv anakolsonu kuzey logo filigran, as in `--antet`) |
 | "Always show all cross sections", "this sketch belongs to survey A" | `"map cuts" all`, `"map sketch" a.txt --branch A` (path from the project's folder) |
+| "We measured A7 hanging on the rope" | `"station A7" hanging`: no ledge is drawn under it |
 | "I think so, but I am not sure" | the same command with `--assumed`: the messages of every command that uses it say so, the drawing does not |
 | "Yes, that is certain now" | the same command again without `--assumed` |
 | "Forget that" | `"formation c2 guano" --remove` |
@@ -257,7 +318,7 @@ the survey notes for it. `facts PROJECT` lists them.
   water spring pit bolt.
 - `at` counts along the axes of the plan. Coordinates have a decimal point: turn 36,98 or 36°58'52" into 36.98111 first, and read `position` in the output: latitude
   and longitude are easily swapped. With `entrance` they also appear as X and Y on the framed and plain sheets; tell the user.
-- `map` remembers with `"map OPTION"`: format cuts sketch views section start scale page legend slope; `model` takes the sketch from there too. An option on the command
+- `map` remembers with `"map OPTION"`: format cuts cut-content sketch views section start scale page legend slope overview; `model` takes the sketch from there too. An option on the command
   line goes before it, and `options_from_facts` lists what was used. Other options are not remembered: repeat them.
 - On the map a formation is a sign, not to scale (tell the user). It is drawn bigger if it is `big` or at least 2 m high. In the model it has its real size and place; it is cut down only where the
   passage is lower, and the output says so. Curtains, flowstone, pools, ground and water have no shape there. A column always reaches from floor to roof.
@@ -285,13 +346,33 @@ in metres from the station; formations find floor and roof themselves.
     boulder 3 0,-2 0.6          # radius
     crystal 3 1,1 0.8 0.5       # a cluster: height, radius
 
-`--natural` shapes the passage like a real cave: it bends through the stations, has a level floor and uneven rock, and turns four or more wall shots
-around a station into one chamber (without it they are separate tubes). `--formations few` (its default) or `many` adds invented stalactites, stalagmites, columns and
-boulders, never in a measured line. `--relief 0..3` is the unevenness, `--seed N` another variant; the same seed gives the same cave.
+Surveys with wall shots get one shape that plan, long section, cross sections, KML outline and model share:
 
-A chamber has one roof and one floor, so a single shot must not set them: no wall shot takes a chamber further up or down than U or D of the station,
-or than half of the wall shots are away. What reaches further (a chimney, a pit) is a narrow passage of its own, and the output names the station. A real
-high chamber needs its height in U or D. **Do not fill U or D from a chimney or pit shot**: that raises the passage on every map and model.
+- **Halls**: stations that see the same space share one hall, made from all their wall shots and LRUDs. A passage behind rock or on another level stays
+  separate. `halls_from_wall_shots` counts them.
+- **High shots**: several that end near each other are one gallery with one roof through their ends, as wide as the area they cover. A station in it with a small U
+  gets rock above it. A single high shot (or a deep one) is a chimney (a pit): where it leaves the room about a fifth as wide as it is high (1.5 to 7 m), and a third of
+  that at its end. **Its width is a guess**: the output names the station. More shots there make it a gallery. **Do not fill U or D from a chimney or pit shot**: that raises
+  the hall itself.
+- **Ground**: there is ground under every station at D. Where D is well over 2 m nobody stood on that ground, so the station gets a stack of blocks that stands on the floor
+  and ends 1.25 m below it, or a short ledge where the wall is near and blocks would be in the way; the measured depth is open beside it. **These are guesses**, and the
+  output lists them. Ask whether the station was measured from the rope, and store that: `fact P "station A7" hanging`. Where a shot goes down right at the station there is
+  neither; those are listed too.
+- Edges between passages are rounded, more in large ones. In a model, space and rock too thin to show on its grid are closed or taken away, except along shots and in
+  passages measured that narrow, and its surface is smoothed. Unrolled sections (`--section unrolled`) take the height above and below each shot from this shape.
+
+Surveys without wall shots keep the plain shape: passages with the LRUDs as sections, no ledges.
+
+**Before you say a model is finished**, look at it from the side and from inside. Could this be a real cave? People stood at every station, so each has ground
+under it. There are no rods, no stones floating in the air, no steps where passages meet. Compare galleries, chimneys and ledges in the output with the notes
+("balcony", "middle of the descent", "giant rock") and ask the user about those that do not fit.
+
+Read in the output of `model`: `stations_with_ground_over_1_m_off` and `shots_through_rock` should be 0. A warning names the places; look for a wrong D or a
+wrong shot there first.
+
+`--natural` changes this shape so that it looks like a real cave: passages bend through the stations, floors are level, rock is uneven. `--formations few` (its
+default) or `many` adds invented stalactites, stalagmites, columns and boulders, never in a measured line. `--relief 0..3` is the unevenness, `--seed N` another
+variant; the same seed gives the same cave.
 
 - Only stations, LRUD points and wall shots are measured. Tell the user that the rest is invented, and never take volumes, widths or formations from it.
 - `points_missed` counts measured points the wall does not reach. If it is not 0, look for a wrong LRUD first.
@@ -316,6 +397,7 @@ that volume and walls are estimates. More LRUDs and wall shots make it better.
 | `shots [SURVEY]` | measured and adjusted vectors, distance/azimuth/inclination, date, segment, file line |
 | `loops`, `loop ID` | traverses, worst F-ratio first; shots of one and what each would have to change |
 | `notes`, `flags`, `lrud` | annotations |
+| `cuts` | stations worth a cross section, best first, with notes, reasons and what speaks against each |
 | `segments` | length, vertical extent and counts for every book, survey and `#SEG` segment |
 | `report KIND [FILE]` | the text reports of Walls: vectors, stations, notes, flags, locations |
 

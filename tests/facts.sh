@@ -167,11 +167,11 @@ $F 'formation 1 stalagmite' 'height 3' >/dev/null 2>&1
 printf 'view plan\nsymbol stalagmite 1:1,1.5 5:0,0\nsymbol guano 1:0,0\nboulder 4:-1,1 4:1,1 4:1,3 4:-1,3\n' > sk.txt
 ok f-sketch 0 'A fact says there is no guano at station 1' $W model c.wpj g.obj --formations notes --branch A --sketch sk.txt
 body f-sketch-once g.obj 'len(out) == 10 and close(out[0][1], 11, .05) and close(out[0][2], 1.5, .05) and close(out[0][4], 2, .15) and close(out[8][2], 2, .2) and close(out[8][5], 2.4, .3) and out[9][4] < 1'
-ok f-sketch-map 0 '3 stalagmites' sh -c "$W map c.wpj g.svg --format framed --branch A --views plan --sketch sk.txt >/dev/null; echo \$(grep -c 'M0 -.5V.05L-.35 .5' g.svg) stalagmites"
+ok f-sketch-map 0 '3 stalagmites' sh -c "$W map c.wpj g.svg --format framed --branch A --views plan --cuts none --sketch sk.txt >/dev/null; echo \$(grep -c 'M0 -.5V.05L-.35 .5' g.svg) stalagmites"
 $F 'formation 1 stalagmite' 'height 3 at 0,-1' >/dev/null 2>&1
 $W model c.wpj g2.obj --formations notes --branch A --sketch sk.txt >/dev/null 2>&1
 body f-sketch-moved g2.obj 'len(out) == 10 and close(out[0][1], 10, .05) and close(out[0][2], -1, .05)'
-ok f-sketch-map-moved 0 '3 stalagmites moved' sh -c "$W map c.wpj g2.svg --format framed --branch A --views plan --sketch sk.txt >/dev/null; echo \$(grep -c 'M0 -.5V.05L-.35 .5' g2.svg) stalagmites \$(cmp -s g.svg g2.svg || echo moved)"
+ok f-sketch-map-moved 0 '3 stalagmites moved' sh -c "$W map c.wpj g2.svg --format framed --branch A --views plan --cuts none --sketch sk.txt >/dev/null; echo \$(grep -c 'M0 -.5V.05L-.35 .5' g2.svg) stalagmites \$(cmp -s g.svg g2.svg || echo moved)"
 $F 'formation 1 stalagmite' 'height 3' >/dev/null 2>&1
 # --features go before facts, those before notes
 echo 'stalagmite 1 0,0 1 0.4' > one.txt

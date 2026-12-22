@@ -1113,13 +1113,13 @@ bool review::exportSef(const Project &prj, const Node &branch, const std::string
     return !e && good(from);
 }
 
-struct IMPORT_PARAMS { float fVersion; UINT flags; char *excPfx, *newPfx; };
+struct IMPORT_PARAMS { float fVersion; UINT flags; char torepl[6], repl[6]; };   // as in ImpSefDlg.cpp and ImpCssDlg.cpp
 static IMPORT_PARAMS importParams;
 static int PASCAL importCB(int, LPVOID p) { *(IMPORT_PARAMS **)p = &importParams; return TRUE; }
 
 bool review::importSef(const std::string &sef, const std::string &wpj, unsigned flags)
 {
-    importParams = {4.0f, flags, (char *)"#:,; ", (char *)"~|`^@"};
+    importParams = {4.0f, flags, "#:,; ", "~|`^@"};
     std::string a = sef, b = wpj;
     int e = sefimp_Import(&a[0], &b[0], importCB);
     LPCSTR msg = "";
@@ -1129,7 +1129,7 @@ bool review::importSef(const std::string &sef, const std::string &wpj, unsigned 
 }
 bool review::importCompass(const std::string &in, const std::string &wpj, unsigned flags)
 {
-    importParams = {2.0f, flags, (char *)"#:,;", (char *)"~|`^"};
+    importParams = {2.0f, flags, "#:,;", "~|`^"};
     std::string a = in, b = wpj;
     int e = css_Import(&a[0], &b[0], importCB);
     LPCSTR msg = "", path = "";

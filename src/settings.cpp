@@ -48,14 +48,15 @@ static std::string check(const std::string &group, std::string &name, const std:
     if (group == "coordinates") { Place p; return !name.empty() || !readPlace(value, p) ? "expected coordinates = [STATION] LATITUDE LONGITUDE [ELEVATION], in degrees with decimals (37.0, not 37), WGS 84" : ""; }
     if (group == "word") { const std::string e = checkWord(name, value); if (e.empty()) name = wordKey(name); return e; }
     if (group == "formation") return checkFormation(name, value);   // sets the sign in small letters
+    if (group == "station") return split(name).size() != 1 || value != "hanging" ? "expected station STATION = hanging (it was measured from the rope, nobody stood there)" : "";
     if (group == "sheet") { const std::string k = antetKey(name); if (k.empty()) return "unknown key of the sheet; choose from" + antetKeys(); name = k; return ""; }
     if (group == "map") {   // options of map to use every time
-        static const char *const names[] = {"format", "cuts", "sketch", "views", "section", "start", "scale", "page", "legend", "slope"};
+        static const char *const names[] = {"format", "cuts", "cut-content", "sketch", "views", "section", "start", "scale", "page", "legend", "slope", "overview"};
         std::string list;
         for (const char *n : names) { if (name == n) return ""; list += std::string(" ") + n; }
         return "expected map OPTION, one of" + list;
     }
-    return "unknown fact " + group + "; choose from entrance, coordinates, word WORDS, formation STATION SIGN, sheet KEY, map OPTION";
+    return "unknown fact " + group + "; choose from entrance, coordinates, word WORDS, formation STATION SIGN, station STATION, sheet KEY, map OPTION";
 }
 
 static void readKey(const std::string &key, Setting &s)   // [?] [@BRANCH] GROUP [NAME]
@@ -92,7 +93,7 @@ int loadSettings(Command &c)
         Setting s;
         s.line = n;
         readKey(line.substr(0, eq), s);
-        if (s.group == "formation") { eq = line.rfind('='); s = Setting(); s.line = n; readKey(line.substr(0, eq), s); }   // station names may have one
+        if (s.group == "formation" || s.group == "station") { eq = line.rfind('='); s = Setting(); s.line = n; readKey(line.substr(0, eq), s); }   // station names may have one
         if (eq != std::string::npos) s.value = trim(line.substr(eq + 1));
         const std::string wrong = eq == std::string::npos ? "expected KEY = VALUE" : check(s.group, s.name, s.value);
         if (!wrong.empty()) return c.fail(t.path + " line " + str(n) + ": " + wrong, USAGE_ERROR);
@@ -127,6 +128,15 @@ void usedSetting(Command &c, const Setting &s)
     c.out.diags.push_back({"info", "", say, 0, 0});
 }
 
+int hangingStations(Command &c, Result &r)
+{
+    if (int code = loadSettings(c)) return code;
+    std::set<std::string> names;
+    for (auto *s : settingsFor(c, "station")) { names.insert(stationKey(s->name)); usedSetting(c, *s); }
+    if (!names.empty()) for (auto &s : r.stations) if (names.count(stationKey(text(stationName(r, s.id))))) r.hanging.push_back(s.id);
+    return OK;
+}
+
 int mapFacts(Command &c, const std::vector<std::string> &names)
 {
     int code = c.loadProjectArg();
@@ -137,7 +147,7 @@ int mapFacts(Command &c, const std::vector<std::string> &names)
     for (auto &n : names) {
         const auto i = now.find(n);
         if (i == now.end() || c.has(n.c_str())) continue;
-        if ((n == "legend" || n == "slope") && c.get("format", "speleokit") == "speleokit") continue;
+        if ((n == "legend" || n == "slope" || n == "overview") && c.get("format", "speleokit") == "speleokit") continue;
         if (n == "start" && c.get("section") != "unrolled") continue;
         std::string v = i->second->value;
         if (n == "sketch" && v[0] != '/') v = c.prj.dir + v;   // next to the project
@@ -169,7 +179,7 @@ int cmdSettings(Command &c)
 
     Setting s;
     readKey(c.arg(1), s);
-    if (c.arg(1).find_first_of(s.group == "formation" ? "\n" : "=\n#") != std::string::npos || c.arg(2).find('\n') != std::string::npos) return c.fail("the key has no = or #, and key and value are one line", USAGE_ERROR);
+    if (c.arg(1).find_first_of(s.group == "formation" || s.group == "station" ? "\n" : "=\n#") != std::string::npos || c.arg(2).find('\n') != std::string::npos) return c.fail("the key has no = or #, and key and value are one line", USAGE_ERROR);
     bool ok = true;
     if (!only.empty()) s.branch = only;
     if (!s.branch.empty() && !c.prj.find(ansi(s.branch, ok))) return c.fail("no book or survey named " + s.branch, NOT_FOUND);
@@ -193,6 +203,7 @@ int cmdSettings(Command &c)
     Place p;
     if (s.group == "entrance") station = s.value;
     if (s.group == "formation") station = split(s.name)[0];
+    if (s.group == "station") station = s.name;
     if (s.group == "coordinates" && readPlace(s.value, p)) station = p.station;
     if (!remove && !station.empty() && !c.has("force")) {
         CompileOptions co;

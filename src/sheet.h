@@ -1,6 +1,7 @@
 // What the map layouts share: views, sketches and SVG output. One user unit is a millimetre.
 #ifndef SPELEOKIT_SHEET_H
 #define SPELEOKIT_SHEET_H
+#include <math.h>
 #include <set>
 #include "output.h"
 #include "shape.h"
@@ -15,7 +16,18 @@ double niceStep(double least);                             // 1, 2, 5, 10, 20...
 std::string plain(double v);
 double textWidth(const std::string &s, double size);
 
-struct Item { std::string kind, name, words; Line p; bool closed = false; double size = 0, turn = 0; long line; bool loose = false, big = false; std::string at; };   // loose: from a note, near this place; at: the station of a cut
+struct Item {
+    std::string kind, name, words;
+    Line p;
+    bool closed = false;
+    double size = 0, turn = 0;
+    long line;
+    bool loose = false, big = false;           // loose: from a note, near this place
+    std::string at;                            // the station of a cut
+    std::vector<long> of;                      // for each point the station it was given from, 0 or missing if none
+    Vec from;                                  // of a text: that station
+    long station(size_t i) const { return i < of.size() ? of[i] : 0; }
+};
 struct Sketch {   // of one view
     std::vector<Item> items;
     std::string image;           // data URI
@@ -31,6 +43,16 @@ struct View {
     Sketch sk;
     Vec lo, hi;      // extent in metres
     double x = 0, y = 0, w = 0, h = 0;   // panel on the page
+    double quarter = -1, middle = -1;    // width of the passage in metres: a quarter of its length is narrower than this, and half
+    // A part of the cave (detail.cpp). walls then reach a little further than what is drawn: own, and thin what belongs to other sheets.
+    bool part = false;
+    struct Piece { Line p; bool closed; };
+    std::vector<Piece> own, other;
+    std::vector<Line> drawn;             // closed walls of the sketch, of which the items hold only the pieces in this part
+    struct Seam { Vec p, dir; int next; };   // where the drawing goes on in another part; next: its number, 0 if there is none
+    std::vector<Seam> seams;
+    struct Frame { Vec lo, hi; int number; };
+    std::vector<Frame> frames;           // on the overview: where the details are
     Vec flat(const Vec &p) const { return section ? Vec(p.x, p.z) : Vec(p.x, p.y); }
 };
 std::string say(const std::vector<std::pair<std::string, std::string>> &rename, const std::string &t);   // a printed word as the template calls it
@@ -74,19 +96,30 @@ bool insideLines(const Vec &p, const std::vector<Line> &lines);
 void drawGround(Svg &o, const std::string &kind, const std::vector<std::vector<Line>> &where, double unit, const std::vector<Line> &except = {});
 bool imageData(const std::string &path, std::string &uri, double &w, double &h);   // a PNG or JPEG file as a data URI
 void drawSteps(Svg &o, const Line &page, bool closed);     // ticks to the right, the low side
-void drawStream(Svg &o, const Line &page, double u, const std::string &style);
+// free_: leaves out arrows of which a point is not free. drawn: gets the points of the others.
+void drawStream(Svg &o, const Line &page, double u, const std::string &style, const std::function<bool(const Vec &)> &free_ = nullptr, std::vector<Vec> *drawn = nullptr);
 std::string boulderMarks(const Line &page, double u);      // path data of the hatching on a big stone
 
 // Cross sections at stations (cuts.cpp). Points are metres from the station, x to the right as seen looking along the survey, y up.
 struct Box { double x0, y0, x1, y1; };
+struct Thing {                   // what is known to be near a section (cutfill.cpp)
+    std::string kind, name, from;        // kind: ground water boulder block sign; from: note, fact, sketch
+    bool placed = false, big = false, stream = false;   // placed: somebody said where across the passage it is, x0 to x1
+    double x0 = 0, x1 = 0, height = 0, width = 0;       // metres; 0: nobody said
+    double level = NAN;                  // of water, from the station
+};
 struct CrossCut {
     long station = 0;
     std::string name;            // A, or that of the station
     Vec right;                   // on the plan
-    Line shape;                  // estimated from the LRUDs, or
+    std::vector<Line> shape;     // cut out of the estimated passage: the outline, then rocks in it. z = 1: from here to the next point nobody knows the wall
+    int shots = 0;               // that many wall shots in the plane of the section make its outline
+    std::vector<Thing> things;   // what stands or lies in an estimated one
     std::vector<Item> items;     // from the sketch
     bool drawn = false;          // the sketch has its walls
     bool asked = false;          // it stays, even if room is short
+    int rank = 0;                // of those the program chose: 0 is the last to give way
+    double scale = 0;            // of its own if not 0
     double l = 0, r = 0, up = 0, down = 0, along = 0;
 };
 class CrossCuts {
@@ -99,24 +132,39 @@ public:
     // on: metres to page. walls: of the sketch, on the page. The marks avoid ink and taken and are added to them.
     void marks(Svg &o, const View &v, const std::function<Vec(const Vec &)> &on, double u, const std::vector<Line> &walls, std::vector<Vec> &ink, std::vector<Box> &taken);
     void report(Command &c, const Result &r, double sheetScale) const;
+    void quiet() { wishes.clear(); }                        // says nothing about notes that ask for another section
     int count(bool drawn) const;
     double markRoom(double u) const;                        // that a mark needs outside the wall
     bool empty() const { return off || all.empty(); }
     std::vector<CrossCut> all;
     bool byStation = false, oneRow = false, off = false, shrink = false;   // shrink: sections may be smaller than the sheet; oneRow: up to four that the program chose; off: lay out as if there were none
     double scale = 0, height = 0, x = 0, y = 0, w = 0;
+    double wall = 0;                                        // width of the walls in mm, 0: the usual one
 private:
     enum { Usual, Framed, Bare } style = Usual;
     bool tr = false;
-    std::vector<size_t> rows, hidden;                       // first of each row; those whose names had no room
-    std::vector<double> high;
+    struct Row { std::vector<std::vector<size_t>> columns; double high; };   // sections in a column stand one above the other
+    std::vector<Row> rows;
+    std::vector<size_t> hidden;                             // those whose names had no room on the plan
+    std::vector<std::pair<long, std::string>> wishes;       // stations whose note asks for a section, and that note
+    std::vector<std::string> content, assumed, left;        // what draw() put into the estimated sections
     struct Extent { double l, r, up, down; };
     Extent extent(const CrossCut &q, double m, double u) const;
+    double metre(const CrossCut &q) const { return 1000 / (q.scale > 0 ? q.scale : scale); }
     double side(double u) const;
     void letter();
+    void fill(Svg &o, Symbols &signs, const CrossCut &q, double cx, double cy, double u, std::set<std::string> &used);   // cutfill.cpp
 };
 int readCutSketch(Command &c, const Result &r, const Scene &sc, Sketch &sk);   // map.cpp: every "view cut"
 double reachLines(const Vec &p, const Vec &dir, const std::vector<Line> &lines);   // how far it is from p to one of these closed lines
+
+// Detail sheets (detail.cpp): parts of the cave, each a set of stations.
+typedef std::set<long> Stations;
+View partView(const View &full, const std::vector<Stations> &parts, size_t me, double scale, bool quick);   // quick: only the extent
+// Connected parts along the cave that fit, in the order of the survey from zero. stuck: a stretch between two stations that never fits.
+std::vector<Stations> splitCave(const Result &r, const Scene &plan, long zero, const std::function<bool(const Stations &)> &fits, std::string &stuck);
+void followSurvey(const Scene &sc, bool section, Item &i);   // a stream from station to station does not cut through the rock between them
+Stations stretch(const Scene &plan, const std::vector<long> &way, double reach);   // the way along these stations and what is within reach of it
 
 struct Style {                                             // a template file
     std::string file, base, font, ink, watermark;
@@ -134,5 +182,16 @@ struct Antet {                                             // the title block of
     std::map<std::string, std::string> v;
     std::string get(const char *k) const { auto i = v.find(k); return i == v.end() ? "" : i->second; }
 };
-int drawSheet(Command &c, const Result &r, int comp, std::vector<View> &views, const Antet &a, const Style &style, double scale, double pw, double ph, std::string &svg);
+struct SheetPlan {                                         // what is special about one sheet of several
+    std::string title;                                     // "Detay 1/5"
+    int number = 0;
+    CrossCuts *cuts = nullptr;                             // already found; those that are left come back here
+    struct Way { Vec a, b; int part; };
+    std::vector<Way> key;                                  // the whole cave for the key map; part: number of its sheet
+    double detail = 0;                                     // on the overview: the scale of the details
+    double scale = 0, pw = 0, ph = 0;                      // result
+};
+// The paper on which this fits at 1:scale: pw x ph if given, else the smallest up to A3, A2, A1 or A0 (most = 0 to 3). shrink: cross sections may be smaller than the sheet.
+bool detailPaper(Command &c, const Result &r, std::vector<View> &views, const Antet &a, const Style &style, CrossCuts &cuts, double scale, int most, bool shrink, double &pw, double &ph);
+int drawSheet(Command &c, const Result &r, int comp, std::vector<View> &views, const Antet &a, const Style &style, double scale, double pw, double ph, std::string &svg, SheetPlan *plan = nullptr);
 #endif

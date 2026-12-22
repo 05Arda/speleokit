@@ -46,7 +46,7 @@ REVFLAGS  = -fms-compatibility -fms-compatibility-version=19 -fgnuc-version=4.2.
 OBJS = $(ENGINE_C:%=$(B)/c/%.o) $(ENGINE_CXX:%=$(B)/cxx/%.o) $(B)/platform.o $(B)/win32_shim.o $(B)/model_data.o \
        $(MODOBJS) $(LIBOBJS) $(REVOBJS) $(B)/gps/gps.o
 
-APP = $(addprefix $(B)/app/,project.o engine.o main.o review.o output.o export.o kml.o edit.o geo.o shape.o natural.o settings.o formations.o survex.o map.o sheet.o style.o cuts.o model.o render.o gps.o)
+APP = $(addprefix $(B)/app/,project.o engine.o main.o review.o output.o export.o kml.o edit.o geo.o shape.o halls.o smooth.o natural.o settings.o formations.o survex.o map.o sheet.o detail.o style.o cuts.o cutplaces.o cutfill.o model.o render.o gps.o)
 
 $(B)/speleokit: $(APP) $(OBJS)
 	$(CXX) -m32 -static -pthread -o $@ $(APP) $(OBJS)
@@ -157,7 +157,7 @@ $(B)/win32_shim.o: src/win32_shim.cpp $(wildcard compat/*.h)
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Wall -c $< -o $@
 
-$(B)/app/%.o: src/%.cpp src/app.h src/output.h src/help.h src/review.h src/shape.h src/natural.h src/sheet.h src/gps_port.h $(B)/alias/.stamp $(B)/gen/trx_type.h $(HDRS)
+$(B)/app/%.o: src/%.cpp src/app.h src/output.h src/help.h src/review.h src/shape.h src/natural.h src/sheet.h src/formations.h src/cuts.h src/gps_port.h $(B)/alias/.stamp $(B)/gen/trx_type.h $(HDRS)
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Wno-writable-strings -c $< -o $@
 

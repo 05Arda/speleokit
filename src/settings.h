@@ -6,7 +6,7 @@
 #include <vector>
 
 struct Setting {
-    std::string group, name, value;   // entrance, coordinates, word, formation, sheet or map; "baba"; "big"
+    std::string group, name, value;   // entrance, coordinates, word, formation, station, sheet or map; "baba"; "big"
     std::string branch;               // only for this book or survey, "" for all
     bool assumed = false;             // nobody confirmed it: the line starts with ?
     long line = 0;
@@ -14,6 +14,7 @@ struct Setting {
 };
 
 struct Command;
+struct Result;
 struct Settings {
     std::string path;
     std::vector<Setting> all;
@@ -26,6 +27,7 @@ std::vector<const Setting *> settingsFor(const Command &c, const std::string &gr
 const Setting *settingFor(const Command &c, const std::string &group);   // the last of them, or null
 void usedSetting(Command &c, const Setting &s);   // call where one takes effect: assumed ones are listed in the output
 int mapFacts(Command &c, const std::vector<std::string> &names);   // "map NAME" facts for options that were not given
+int hangingStations(Command &c, Result &r);   // "station NAME" facts into r.hanging; compile() calls it for what draws the passage
 int cmdSettings(Command &c);          // fact, facts
 
 // Checks of the values, where they are used.

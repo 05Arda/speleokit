@@ -391,6 +391,89 @@ static std::string page(const Model &m, const std::string &lang)
     return out;
 }
 
+// What an agent has to know about the shape: what is a guess, and where the ground is not where somebody stood.
+// Under a station on a ledge or a block the measured depth is open beside it: finds the roomiest place within 4 m where the ground lies there.
+static bool depthBeside(const Field &field, const Vec &p, Vec &at)
+{
+    const Vec up(0, 0, std::max(0.25, field.cell));
+    double most = 0;
+    for (int i = 0; i < 12; i++) for (double d = 0.4; d < 4; d += 0.4) {
+        const Vec q = p + Vec(d * cos(i * M_PI / 6), d * sin(i * M_PI / 6));
+        const double v = std::max(field.exact(q + up), field.exact(q + up * 3));
+        if (field.exact(q + up) < 0 && field.exact(q - up) > 0 && (!most || v < most)) { most = std::min(v, -1e-9); at = q; }
+    }
+    return most < 0;
+}
+
+static void shapeReport(Command &c, const Result &r, const Scene &sc, const Field &field)
+{
+    auto name = [&](long id) { return text(stationName(r, id)); };
+    auto list = [&](const std::vector<std::string> &v, size_t most) { std::string s; for (size_t i = 0; i < v.size() && i < most; i++) s += (i ? "; " : "") + v[i]; return s + (v.size() > most ? "; and " + str((long)(v.size() - most)) + " more" : ""); };
+    auto add = [&](const char *k, long v) { c.out.summary.push_back({k, str(v)}); };
+    auto say = [&](const char *severity, const std::string &m) { c.out.diags.push_back({severity, "", m, 0, 0}); };
+    std::map<long, double> down;
+    for (auto &k : sc.cuts) if (k.known[3]) { double &d = down.emplace(k.station, 0).first->second; d = std::max(d, sc.at.at(k.station).z - k.down.z); }
+    const std::set<long> hanging(r.hanging.begin(), r.hanging.end());
+    std::set<long> pitches(sc.pitches.begin(), sc.pitches.end());
+    if (sc.splays.empty()) for (auto &l : sc.legs) if (fabs(l.a.z - l.b.z) > std::max(1.0, 0.7 * norm(l.b - l.a))) pitches.insert(l.a.z > l.b.z ? l.from : l.to);
+    std::vector<std::pair<double, std::string>> off;
+    long tested = 0;
+    const double step = std::min(0.1, field.cell / 2);
+    for (auto &d : down) {
+        if (hanging.count(d.first) || pitches.count(d.first) || !sc.at.count(d.first)) continue;
+        const Vec p = sc.at.at(d.first);
+        const double want = groundUnder(d.second);
+        double z = 0;
+        if (field.exact(p) < 0) while (z < 200 && field.exact(p - Vec(0, 0, z + step)) < 0) z += step;
+        else {   // on the wall: from the nearest open point over or under it
+            double up = 0, low = 0;
+            while (up < 3 && field.exact(p + Vec(0, 0, up)) >= 0) up += step;
+            while (low < 3 && field.exact(p - Vec(0, 0, low)) >= 0) low += step;
+            if (up <= low && up < 3) z = -up; else if (low < 3) { z = low; while (z < 200 && field.exact(p - Vec(0, 0, z + step)) < 0) z += step; }
+        }
+        tested++;
+        if (fabs(z - want) > 1) off.push_back({-fabs(z - want), name(d.first) + " " + num(fabs(z - want), 1) + " m too " + (z > want ? "low" : "high")});
+    }
+    std::sort(off.begin(), off.end());
+    std::vector<std::string> v;
+    for (auto &o : off) v.push_back(o.second);
+    if (sc.halls) add("halls_from_wall_shots", sc.halls);
+    add("stations_with_ground_tested", tested);
+    add("stations_with_ground_over_1_m_off", (long)off.size());
+    if (!v.empty()) say("warning", "The ground of the model is more than 1 m from D of these stations: " + list(v, 12));
+    v.clear();
+    for (long id : sc.ledges) v.push_back(name(id));
+    if (!v.empty()) say("info", "Estimated: a ledge or a block of rock under these stations, " + num(LEDGE, 2) + " m below them where D is well over 2 m, else at D. The measured depth is open beside it: " + list(v, 40) + ". For a station measured from the rope store: fact PROJECT \"station NAME\" hanging");
+    v.clear();
+    for (long id : sc.pitches) v.push_back(name(id));
+    if (!v.empty()) say("info", "No ledge under these stations, because a shot goes down right there: " + list(v, 40));
+    v.clear();
+    for (auto &l : sc.legs) {   // somebody went there, so it has to be open
+        const double len = norm(l.b - l.a);
+        for (double d = 0; d < len; d += 0.25) {
+            const double u = d / len, low = down.count(l.from) ? down[l.from] : 1, high = down.count(l.to) ? down[l.to] : 1;   // a station on the floor lies in the wall
+            const double rock = field.exact(l.a + (l.b - l.a) * u);
+            if (rock <= (low + (high - low) * u < 0.3 || d < 0.5 || len - d < 0.5 ? std::max(0.25, field.cell) : 0.02)) continue;
+            v.push_back(name(l.from) + " to " + name(l.to));
+            break;
+        }
+    }
+    add("shots_through_rock", (long)v.size());
+    if (!v.empty()) say("warning", "The model has rock across these shots: " + list(v, 12));
+    std::vector<std::pair<double, std::string>> alone, joined;
+    for (auto &h : sc.heights) {
+        std::string who;
+        for (long id : h.stations) who += (who.empty() ? "" : " ") + name(id);
+        (h.alone ? alone : joined).push_back({-h.reach, who + " " + num(h.reach, 0) + (h.down ? " m down" : " m up")});
+    }
+    for (auto *k : {&alone, &joined}) {
+        std::sort(k->begin(), k->end());
+        v.clear();
+        for (auto &h : *k) v.push_back(h.second);
+        if (!v.empty()) say("info", (k == &alone ? "Estimated: a chimney or pit from a single shot, so its width is a guess: " : "High or deep shots that end near each other share one gallery: ") + list(v, 24));
+    }
+}
+
 int cmdModel(Command &c)
 {
     const std::string path = c.arg(1), in = c.arg(0);
@@ -509,7 +592,6 @@ int cmdModel(Command &c)
     if (natural) want = std::min(0.35, std::max(0.07, norm(hi - lo) / 400));
     if (c.has("cell")) want = c.number("cell", 0);
     if (!(want >= 0.01 && want <= 10)) return c.fail("--cell is between 0.01 and 10 metres", USAGE_ERROR);
-    Chambers chambers;
     Field field;
     long stalactites = 0, others = 0, real = 0;
     std::vector<std::pair<std::string, Vec>> features;
@@ -518,9 +600,26 @@ int cmdModel(Command &c)
     double volume = 0, area = 0;
     bool closed = true;
     if (walls) {
-        if (natural) naturalShape(sc, look, chambers);
+        if (natural) naturalShape(sc, look);
         field.build(sc.tubes, want, natural ? &look : nullptr);
-        if (natural) openSight(sc, field);
+        if (sc.halls) {
+            std::vector<std::pair<Vec, Vec>> lines;
+            std::vector<Vec> points;
+            for (auto &l : sc.legs) lines.push_back({l.a, l.b});
+            for (auto &s : sc.splays) { lines.push_back({s.a, s.b}); points.push_back(s.b); }
+            const std::set<long> ledges(sc.ledges.begin(), sc.ledges.end());
+            for (auto &k : sc.cuts) {
+                const Vec *p[4] = {&k.left, &k.right, &k.up, &k.down}, from = sc.at.at(k.station);
+                for (int i = 0; i < 4; i++) if (k.has[i]) {
+                    Vec q = *p[i];
+                    if (i == 3 && ledges.count(k.station)) { if (depthBeside(field, *p[3], q)) lines.push_back({q + Vec(0, 0, 0.6 * (from.z - q.z)), q}); }
+                    else lines.push_back({from, q});
+                    points.push_back(q);
+                }
+                if (k.has[3]) points.push_back(from - Vec(0, 0, groundUnder(from.z - k.down.z)));
+            }
+            field.soften(sc.tubes, lines, points);
+        }
         if (c.has("cell") && field.cell > want * 1.01) c.out.diags.push_back({"warning", "", "The cave is too large for that grid; " + num(field.cell, 2) + " m is used", 0, 0});
         if (c.has("features") && (code = addFeatures(c, c.get("features"), r, sc, field, look.seed, features))) return code;
         std::string twice;
@@ -538,7 +637,8 @@ int cmdModel(Command &c)
         auto &p = model.meshes[0].p;
         auto &t = model.meshes[0].t;
         field.mesh(p, t);
-        if (natural && features.empty()) dropBubbles(model.meshes[0]);
+        if ((natural || sc.halls) && features.empty()) dropBubbles(model.meshes[0]);
+        if (sc.halls) smoothMesh(p, t, 0.3 * field.cell);
         if (t.empty()) return c.fail("the passage is too small for the grid; use a smaller --cell", FAILURE);
         const std::vector<Formation> standing = standUp(seen, field, look.seed, rep);
         real = (long)standing.size();
@@ -565,6 +665,7 @@ int cmdModel(Command &c)
                 if (thin) c.out.diags.push_back({"info", "", str(thin) + " formations are too thin for the grid and left out; a smaller --cell keeps more", 0, 0});
                 p.clear(); t.clear();
                 field.mesh(p, t);
+                if (sc.halls) smoothMesh(p, t, 0.3 * field.cell);
             }
             else if (!all.empty()) {
                 Mesh m;
@@ -681,9 +782,13 @@ int cmdModel(Command &c)
     add("origin", quoted(num(origin.x) + "," + num(origin.y) + "," + num(origin.z)));
     if (walls) {   // does the wall go through the points that were measured?
         long points = 0, on = 0, inside = 0;
-        auto test = [&](const Vec &p) { const double v = field.exact(p), tolerance = std::max(0.25, field.cell); points++; if (fabs(v) <= tolerance) on++; else if (v < 0) inside++; };
-        for (auto &k : sc.cuts) { const Vec *p[4] = {&k.left, &k.right, &k.up, &k.down}; for (int i = 0; i < 4; i++) if (k.has[i]) test(*p[i]); }
-        for (auto &s : sc.splays) test(s.b);
+        const std::set<long> ledges(sc.ledges.begin(), sc.ledges.end());
+        auto test = [&](Vec p, bool beside) {
+            Vec q;
+            if (beside && depthBeside(field, p, q)) { points++; on++; return; }
+            const double v = field.exact(p), tolerance = std::max(0.25, field.cell); points++; if (fabs(v) <= tolerance) on++; else if (v < 0) inside++; };
+        for (auto &k : sc.cuts) { const Vec *p[4] = {&k.left, &k.right, &k.up, &k.down}; for (int i = 0; i < 4; i++) if (k.has[i]) test(*p[i], i == 3 && ledges.count(k.station)); }
+        for (auto &s : sc.splays) test(s.b, false);
         add("measured_wall_points", str(points));
         add("points_on_the_wall", str(on));
         add("points_inside_a_wider_part", str(inside));
@@ -700,24 +805,8 @@ int cmdModel(Command &c)
     if (!rep.moved.empty()) say("warning", "Outside the modelled passage, so moved to the nearest place inside: " + rep.moved);
     if (!rep.gone.empty()) say("warning", "Left out, because the place given is outside the modelled passage: " + rep.gone + ". Check at EAST,NORTH");
     if (rep.lost) c.out.diags.push_back({"warning", "", str(rep.lost) + " formations of the sketch lie outside the modelled passage and are left out", 0, 0});
+    if (walls) shapeReport(c, r, sc, field);
     if (natural && walls) {
-        add("chambers_from_wall_shots", str((long)chambers.rooms.size()));
-        std::vector<std::pair<double, std::string>> far_;   // the furthest first
-        for (auto &k : chambers.shafts) {
-            const double most = std::max(k.up, k.down);
-            if (most < 3) continue;   // a bump in the roof is no chimney
-            std::string one = text(stationName(r, k.station));
-            if (k.up >= 3) one += " " + num(k.up, 0) + " m up";
-            if (k.down >= 3) one += std::string(k.up >= 3 ? "," : "") + " " + num(k.down, 0) + " m down";
-            far_.push_back({-most, one});
-        }
-        std::sort(far_.begin(), far_.end());
-        if (!far_.empty()) {
-            std::string list;
-            for (size_t i = 0; i < far_.size() && i < 12; i++) list += (i ? "; " : "") + far_[i].second;
-            if (far_.size() > 12) list += "; and " + str((long)far_.size() - 12) + " more stations";
-            c.out.diags.push_back({"info", "", "Shots far above or below a chamber are drawn as narrow passages, not as a higher chamber: " + list + ". If the chamber really is that high, give it in U or D of the station", 0, 0});
-        }
         add("invented_stalactites", str(stalactites));
         add("invented_other_formations", str(others));
         c.out.diags.push_back({"info", "", "With --natural the walls between measured points" + std::string(inventing ? " and the formations not taken from notes or sketch" : "") + " are invented; do not take them for survey results", 0, 0});

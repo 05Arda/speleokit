@@ -35,6 +35,73 @@ long highestStation(const Result &r, int component)
     return best ? best->id : 0;
 }
 
+// A long section shows what the finished shape has above and below each shot, over the whole width of the passage.
+static void unroll(Scene &sc, const Scene &real)
+{
+    sc.ledges = real.ledges; sc.pitches = real.pitches; sc.heights = real.heights; sc.halls = real.halls;
+    std::vector<std::pair<Vec, Vec>> boxes;
+    for (auto &t : real.tubes) boxes.push_back(t.box());
+    std::map<long, int> ways;
+    for (auto &l : sc.legs) { ways[l.from]++; ways[l.to]++; }
+    std::vector<Tube> out;
+    for (size_t i = 0; i < sc.legs.size() && i < real.legs.size(); i++) {
+        const Tube t = sc.tubes[i];
+        const Vec a = real.legs[i].a, d = real.legs[i].b - a;
+        const double h = hypot(d.x, d.y);
+        std::vector<size_t> near_;
+        const Vec m(26, 26, 90), lo = Vec(std::min(0.0, d.x), std::min(0.0, d.y), std::min(0.0, d.z)) + a - m, hi = Vec(std::max(0.0, d.x), std::max(0.0, d.y), std::max(0.0, d.z)) + a + m;
+        for (size_t k = 0; k < boxes.size(); k++) if (boxes[k].first.x < hi.x && boxes[k].first.y < hi.y && boxes[k].first.z < hi.z && boxes[k].second.x > lo.x && boxes[k].second.y > lo.y && boxes[k].second.z > lo.z) near_.push_back(k);
+        auto open = [&](const Vec &q) {
+            double v = 1, rock = 1;
+            for (size_t k : near_) {
+                const auto &b = boxes[k];
+                if (q.x < b.first.x || q.y < b.first.y || q.z < b.first.z || q.x > b.second.x || q.y > b.second.y || q.z > b.second.z) continue;
+                double &w = real.tubes[k].rock ? rock : v;
+                if (w >= 0) w = tubeValue(real.tubes[k], q);
+            }
+            return v < 0 && rock >= 0;
+        };
+        if (fabs(d.z) > 3 * h) { out.push_back(t); continue; }
+        const Vec along(d.x / h, d.y / h), across(d.y / h, -d.x / h);
+        const int n = std::min(40, std::max(1, (int)ceil(h / 1.5)));
+        Tube last;
+        for (int k = 0; k <= n; k++) {
+            const double u = (double)k / n;
+            const Vec p = a + d * (k == 0 ? std::min(0.5, 0.2 / h) : k == n ? 1 - std::min(0.5, 0.2 / h) : u);
+            double up = 0, down = 0;
+            for (int side : {-1, 1}) {
+                double z = 0;
+                for (double y = 0; y <= 12; y += 0.6) {
+                    const Vec q = p + across * (side * y);
+                    double hi_ = z, lo_ = z;
+                    if (!open(q + Vec(0, 0, z))) { if (y > 0) break; continue; }
+                    while (hi_ < 80 && open(q + Vec(0, 0, hi_ + 0.3))) hi_ += 0.3;
+                    while (lo_ > -80 && open(q + Vec(0, 0, lo_ - 0.3))) lo_ -= 0.3;
+                    up = std::max(up, hi_ + 0.15); down = std::max(down, 0.15 - lo_);
+                    z = std::min(hi_, std::max(lo_, 0.5 * (hi_ + lo_)));
+                    if (fabs(z) > 1) z = z > 0 ? std::max(lo_, 1.0) : std::min(hi_, -1.0);
+                }
+            }
+            double e[4] = {t.da[0] + (t.db[0] - t.da[0]) * u, t.da[1] + (t.db[1] - t.da[1]) * u, up, down};
+            for (int j = 2; j < 4; j++) if (e[j] <= 0) e[j] = t.da[j] + (t.db[j] - t.da[j]) * u;
+            const Vec at = t.a + (t.b - t.a) * u;
+            if (k) {
+                last.b = at;
+                std::copy(e, e + 4, last.db);
+                out.push_back(last);
+            }
+            last = t;
+            last.a = at;
+            last.group = (int)i;
+            std::copy(e, e + 4, last.da);
+        }
+        auto beyond = [&](const Vec &from, double sign) { double s = 0; while (s < 25 && open(from + along * (sign * (s + 0.3)))) s += 0.3; return s; };
+        if (ways[sc.legs[i].from] == 1) out[out.size() - n].endA = beyond(a, -1);
+        if (ways[sc.legs[i].to] == 1) out.back().endB = beyond(a + d, 1);
+    }
+    sc.tubes = out;
+}
+
 Scene makeScene(const Result &r, int component, double azimuth, long unrolled)
 {
     Scene sc;
@@ -158,21 +225,16 @@ Scene makeScene(const Result &r, int component, double azimuth, long unrolled)
             return unrolled || fabs(k) < 0.4 ? t.right : s * (k < 0 ? -1 : 1);
         };
         t.ra = side(fa); t.rb = side(fb);
+        t.leg = (int)sc.legs.size() - 1;
         sc.tubes.push_back(t);
     }
     for (auto &s : sc.splays) {
         Vec from = s.a;
         if (!sc.at.count(s.station)) continue;
         if (unrolled) { s.a = sc.at[s.station]; s.b = s.a + Vec(flat(from, s.b), 0, s.b.z - from.z); }
-        Tube t;
-        t.a = s.a; t.b = s.b;
-        t.round = true;
-        double w = USUAL;
-        if (full.count(s.station)) { auto &d = full[s.station][0].d; w = std::max(d[0] + d[1], 2 * SMALL) / 2; }
-        t.da[0] = std::min(w, USUAL);
-        t.db[0] = SMALL;
-        sc.tubes.push_back(t);
     }
+    if (!unrolled) makeHalls(sc, r.hanging);
+    else if (!sc.splays.empty()) unroll(sc, makeScene(r, component, 90, 0));
     if (unrolled) for (auto &c : sc.cuts) { Vec p = sc.at[c.station]; c.left = c.right = p; c.has[0] = c.has[1] = false; }
     return sc;
 }
@@ -191,7 +253,7 @@ static double ellipsoid(double x, double rx, double z, double rz, double c, doub
 
 double Tube::size() const
 {
-    if (room) return std::min(room->most, room->up + room->down);
+    if (hall) return hall->size;
     return round ? (da[0] + db[0]) / 2 : (da[0] + da[1] + da[2] + da[3] + db[0] + db[1] + db[2] + db[3]) / 8;
 }
 
@@ -206,12 +268,22 @@ static double vault(double x, double rx, double z, double rz, double c, double r
     return slope > 1e-9 ? (k - 1) / slope : -std::min(rx, std::min(rz, rc));
 }
 
-static double tubeValue(const Tube &t, const Vec &q)
+std::pair<Vec, Vec> Tube::box() const
 {
-    if (t.room) {
-        const Vec o = q - t.a;
-        return vault(hypot(o.x, o.y), t.room->radius(atan2(o.y, o.x)), o.z, o.z < 0 ? t.room->down : t.room->up, 0, 1, 1);
-    }
+    if (hall) return {a + hall->lo, a + hall->hi};
+    double r = 0;
+    for (int i = 0; i < (round ? 1 : 4); i++) r = std::max(r, std::max(da[i], db[i]));
+    r = std::max(r, std::max(endA, endB));
+    if (block) { const double w = 1.6 * da[0] + 0.45 * da[1] + 0.5; return {a - Vec(w, w, da[1] + 0.5), a + Vec(w, w, 0.5)}; }
+    if (rock) r += std::max(da[1], db[1]) + 2;
+    const Vec m(r, r, r);
+    return {Vec(std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)) - m, Vec(std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)) + m};
+}
+
+double tubeValue(const Tube &t, const Vec &q)
+{
+    if (t.hall) return t.hall->value(q - t.a);
+    if (t.rock) return ledgeValue(t, q);
     Vec d = t.b - t.a, w = q - t.a;
     double len = norm(d), s = len > 1e-6 ? dot(w, d) / (len * len) : 0, u = std::min(1.0, std::max(0.0, s));
     w = q - (t.a + d * u);
@@ -260,7 +332,7 @@ double outlineCell(const std::vector<Tube> &tubes, double size)
 {
     const double usual = std::min(1.0, std::max(0.05, size / 250));
     std::vector<double> half;
-    for (auto &t : tubes) if (!t.round && !t.room) half.push_back(t.size());
+    for (auto &t : tubes) if (!t.round && !t.hall && !t.rock) half.push_back(t.size());
     if (half.empty()) return usual;
     std::nth_element(half.begin(), half.begin() + half.size() / 10, half.end());
     const double narrow = half[half.size() / 10];
@@ -281,6 +353,8 @@ static void unkey(uint64_t v, int &i, int &j, int &k)
     i = (int)((v >> 42) & m) - o; j = (int)((v >> 21) & m) - o; k = (int)(v & m) - o;
 }
 static const float OUTSIDE = 1000;
+static int at10(int c) { return (c & 7) + 1 + ((c >> 3 & 7) + 1) * 10 + ((c >> 6) + 1) * 100; }   // a point of a block with a margin around it
+struct Mixed { double v = OUTSIDE, soft = 1e9, weights = 0, sizes = 0, grounds = 0; float piece = OUTSIDE; double steep = 1, pieceSteep = 1; Vec n, slope; };   // steep: how fast the value grows, 1 for a true distance
 
 Field::Block *Field::touch(int bi, int bj, int bk)
 {
@@ -333,14 +407,24 @@ bool Field::build(const std::vector<Tube> &tubes, double wanted, const Look *loo
         const double size = cell * 8, reach = size * 0.8661 + 2 * cell;
         for (size_t n = 0; n < tubes.size() && nearby.size() <= most; n++) {
             const Tube &t = tubes[n];
+            auto index = [&](double v) { return (int)floor(v / size); };
+            if (t.hall || t.rock) {
+                const auto box = t.box();
+                const double r = (look ? 0.5 : 0) + std::max(BLEND, t.soft / 2) + 2 * cell;
+                for (int i = index(box.first.x - r); i <= index(box.second.x + r); i++) for (int j = index(box.first.y - r); j <= index(box.second.y + r); j++) for (int k = index(box.first.z - r); k <= index(box.second.z + r); k++) {
+                    if (t.hall && t.hall->side(Vec((i + 0.5) * size, (j + 0.5) * size, (k + 0.5) * size) - t.a) > r + size * 0.8661) continue;
+                    if (t.rock) { auto b = nearby.find(key(i, j, k)); if (b != nearby.end()) b->second.push_back((int)n); }   // rocks come last
+                    else nearby[key(i, j, k)].push_back((int)n);
+                }
+                continue;
+            }
             double rad = 0;
-            if (t.room) rad = hypot(t.room->most, std::max(t.room->up, t.room->down));
-            else for (int i = 0; i < (t.round ? 1 : 4); i++) rad = std::max(rad, std::max(t.da[i], t.db[i]));
+            for (int i = 0; i < (t.round ? 1 : 4); i++) rad = std::max(rad, std::max(t.da[i], t.db[i]));
+            rad = std::max(rad, std::max(t.endA, t.endB));
             if (look) rad += 0.5;
-            rad += BLEND + reach;
+            rad += std::max(BLEND, t.soft / 2) + reach;
             Vec d = t.b - t.a;
             double dd = dot(d, d);
-            auto index = [&](double v) { return (int)floor(v / size); };
             for (int i = index(std::min(t.a.x, t.b.x) - rad); i <= index(std::max(t.a.x, t.b.x) + rad); i++)
             for (int j = index(std::min(t.a.y, t.b.y) - rad); j <= index(std::max(t.a.y, t.b.y) + rad); j++)
             for (int k = index(std::min(t.a.z, t.b.z) - rad); k <= index(std::max(t.a.z, t.b.z) + rad); k++) {
@@ -350,6 +434,17 @@ bool Field::build(const std::vector<Tube> &tubes, double wanted, const Look *loo
             }
         }
         if (nearby.size() > most) continue;
+        std::vector<std::pair<Vec, double>> fixed;
+        if (look) for (auto &p : look->keep) {
+            double near_ = 1e9, s = 1;
+            for (auto &t : tubes) {
+                const auto b = t.box();
+                if (t.rock || p.x < b.first.x - 1 || p.y < b.first.y - 1 || p.z < b.first.z - 1 || p.x > b.second.x + 1 || p.y > b.second.y + 1 || p.z > b.second.z + 1) continue;
+                const double v = fabs(tubeValue(t, p));
+                if (v < near_) { near_ = v; s = t.size(); }
+            }
+            fixed.push_back({p, look->uneven(p, s, 0, cell)});
+        }
         // Blocks do not depend on each other: share them out among the processors.
         typedef std::pair<const uint64_t, std::vector<int>> Work;
         std::vector<const Work *> work;
@@ -363,47 +458,87 @@ bool Field::build(const std::vector<Tube> &tubes, double wanted, const Look *loo
             unkey(kv.first, bi, bj, bk);
             Block b;
             bool useful = false;
-            std::vector<Vec> keep;
-            if (look) {
-                const Vec m((bi + 0.5) * size, (bj + 0.5) * size, (bk + 0.5) * size);
-                for (auto &p : look->keep) if (norm(p - m) < reach + 1.5) keep.push_back(p);
+            const Vec m((bi + 0.5) * size, (bj + 0.5) * size, (bk + 0.5) * size);
+            std::vector<std::pair<Vec, double>> keep;   // measured points and the relief there
+            std::vector<Vec> still;
+            std::vector<std::pair<Vec, Vec>> lines;
+            auto toLine = [](const Vec &p, const std::pair<Vec, Vec> &l) { const Vec d = l.second - l.first; const double dd = dot(d, d); return norm(p - l.first - d * (dd > 0 ? std::min(1.0, std::max(0.0, dot(p - l.first, d) / dd)) : 0)); };
+            if (look) for (auto &p : fixed) if (norm(p.first - m) < reach + 4) keep.push_back(p);
+            if (look) for (auto &l : look->open) if (toLine(m, l) < reach + 1) lines.push_back(l);
+            bool plain = true, rocks = false;
+            for (int i : kv.second) {
+                const Tube &t = tubes[i];
+                plain &= t.soft <= 0; rocks |= t.rock;
+                if (t.hall) for (auto &p : t.hall->marks) if (norm(t.a + p - m) < reach + 1.5) still.push_back(t.a + p);
             }
-            for (int n = 0; n < 512; n++) {
-                Vec q = point(bi * 8 + (n & 7), bj * 8 + (n >> 3 & 7), bk * 8 + (n >> 6));
-                double v = OUTSIDE;
-                if (look) {   // pieces of a shot meet without rounding
-                    double weights = 0, sizes = 0, grounds = 0, g = OUTSIDE;
-                    for (size_t m = 0; m < kv.second.size(); m++) {
-                        const Tube &t = tubes[kv.second[m]];
-                        const double one = tubeValue(t, q), close = std::max(0.02, one + 1.2), w = 1 / (close * close * close * close);
-                        weights += w; sizes += w * t.size();
-                        const Vec d = t.b - t.a;
-                        const double u = dot(d, d) > 0 ? std::min(1.0, std::max(0.0, dot(q - t.a, d) / dot(d, d))) : 0;
-                        const double depth = t.room ? t.room->down : t.round ? 1e9 : t.da[3] + (t.db[3] - t.da[3]) * u;
-                        if (!t.room && fabs(d.z) > 2 * hypot(d.x, d.y)) {} else grounds += w * smoothStep(0.4, 0.9, (t.a.z + d.z * u - q.z) / std::max(depth, SMALL));
-                        g = std::min(g, one);
-                        if (t.group >= 0 && m + 1 < kv.second.size() && tubes[kv.second[m + 1]].group == t.group) continue;
-                        const double h = std::max(BLEND - fabs(v - g), 0.0) / BLEND;
-                        v = std::min(v, g) - h * h * BLEND / 4;
-                        g = OUTSIDE;
+            plain |= kv.second.size() == 1 && !look;
+            Mixed mix[512];
+            float g[1000];
+            // The rounding of an edge depends on the angle between the walls: none where they run side by side.
+            for (size_t n = 0; n < kv.second.size(); n++) {
+                const Tube &t = tubes[kv.second[n]];
+                if (t.rock) continue;
+                const bool whole = n + 1 == kv.second.size() || t.group < 0 || tubes[kv.second[n + 1]].group != t.group, starts = !n || t.group < 0 || tubes[kv.second[n - 1]].group != t.group;
+                const double size_ = t.size();
+                if (plain) for (int c = 0; c < 512; c++) g[at10(c)] = (float)tubeValue(t, point(bi * 8 + (c & 7), bj * 8 + (c >> 3 & 7), bk * 8 + (c >> 6)));
+                else for (int c = 0; c < 1000; c++) g[c] = (float)tubeValue(t, point(bi * 8 + c % 10 - 1, bj * 8 + c / 10 % 10 - 1, bk * 8 + c / 100 - 1));
+                for (int c = 0; c < 512; c++) {
+                    Mixed &x = mix[c];
+                    const int e = at10(c);
+                    if (look) {
+                        const Vec q = point(bi * 8 + (c & 7), bj * 8 + (c >> 3 & 7), bk * 8 + (c >> 6)), d = t.b - t.a;
+                        const double close = std::max(0.02, (double)g[e] + 1.2), w = 1 / (close * close * close * close);
+                        x.weights += w; x.sizes += w * size_;
+                        if (t.hall) x.grounds += w * smoothStep(0.6, 0.15, (q.z - t.a.z - t.hall->floorAt(q - t.a)) / std::max(0.5, std::min(3.0, t.hall->roofAt(q - t.a) - t.hall->floorAt(q - t.a))));
+                        else if (fabs(d.z) <= 2 * hypot(d.x, d.y)) {
+                            const double u = dot(d, d) > 0 ? std::min(1.0, std::max(0.0, dot(q - t.a, d) / dot(d, d))) : 0;
+                            x.grounds += w * smoothStep(0.4, 0.9, (t.a.z + d.z * u - q.z) / std::max(t.round ? 1e9 : t.da[3] + (t.db[3] - t.da[3]) * u, SMALL));
+                        }
                     }
-                    const double s = sizes / weights;
-                    if (fabs(v) < 2.5 * look->height(s) + 2 * cell) {
-                        double quiet = 1;
-                        const double r = std::min(1.5, std::max(0.3, 0.3 * s));
-                        for (auto &p : keep) quiet = std::min(quiet, smoothStep(0.1 * r, r, norm(p - q)));
-                        if (quiet > 0) v += quiet * look->uneven(q, s, grounds / weights);
+                    Vec s;
+                    double grows = 1;
+                    if (!plain) { s = Vec(g[e + 1] - g[e - 1], g[e + 10] - g[e - 10], g[e + 100] - g[e - 100]); const double l = norm(s); if (l > 0) s = s * (1 / l); grows = std::min(1.0, std::max(0.15, l / (2 * cell))); }
+                    if (starts || g[e] < x.piece) { x.piece = g[e]; x.slope = s; x.pieceSteep = grows; }
+                    if (!whole) continue;
+                    double soft = BLEND;
+                    if (!plain) {
+                        soft = std::min(x.soft, t.soft);
+                        if (fabs(x.v - x.piece) < soft && std::min(x.v, (double)x.piece) < soft) {
+                            soft *= norm(cross(x.n, x.slope));
+                            const Vec q = point(bi * 8 + (c & 7), bj * 8 + (c >> 3 & 7), bk * 8 + (c >> 6));
+                            for (auto &p : still) soft = std::min(soft, 1.5 * std::max(0.0, norm(p - q) - 0.2));
+                        }
                     }
-                    b.v[n] = (float)v;
-                    useful |= v < 2 * cell;
-                    continue;
+                    const double h = soft > 1e-6 ? std::max(soft - fabs(x.v - x.piece), 0.0) / soft : 0, less = h * h * soft / 4;
+                    if (x.piece < x.v) { x.v = x.piece; x.n = x.slope; x.steep = x.pieceSteep; if (t.soft > 0) x.soft = std::max(0.3, t.soft); }
+                    x.v -= less;
                 }
-                for (int i : kv.second) {
-                    double g = tubeValue(tubes[i], q), h = std::max(BLEND - fabs(v - g), 0.0) / BLEND;
-                    v = std::min(v, g) - h * h * BLEND / 4;
+            }
+            if (rocks) for (int i : kv.second) if (tubes[i].rock) for (int c = 0; c < 512; c++) {
+                const double r = -tubeValue(tubes[i], point(bi * 8 + (c & 7), bj * 8 + (c >> 3 & 7), bk * 8 + (c >> 6))), k = 0.3, h = std::max(k - fabs(mix[c].v - r), 0.0) / k;
+                mix[c].v = std::max(mix[c].v, r) + h * h * k / 4;
+            }
+            for (int c = 0; c < 512; c++) {
+                Mixed &x = mix[c];
+                if (look) {
+                    const double s = x.sizes / x.weights;
+                    if (fabs(x.v) < 2.5 * look->height(s) + 2 * cell) {
+                        const Vec q = point(bi * 8 + (c & 7), bj * 8 + (c >> 3 & 7), bk * 8 + (c >> 6));
+                        double quiet = 1, off = 0, all = 0.05;   // round a measured point the relief goes on, moved so that it runs through the point
+                        const double r = std::min(1.5, std::max(0.3, 0.3 * s)), wide = std::min(1.6, std::max(0.6, s));
+                        for (auto &p : keep) {
+                            const double d = norm(p.first - q);
+                            if (d > 2.5 * wide) continue;
+                            quiet = std::min(quiet, smoothStep(0, 0.5 * r, d));
+                            const double w = exp(-d * d / (wide * wide));
+                            all += w; off += w * p.second;
+                        }
+                        if (x.v < 0.3) for (auto &l : lines) quiet = std::min(quiet, smoothStep(0.25, 1, toLine(q, l)));
+                        if (quiet > 0) x.v += quiet * x.steep * look->height(s) * (look->uneven(q, s, x.grounds / x.weights, cell) - off / std::max(1.0, all));
+                    }
                 }
-                b.v[n] = (float)v;
-                useful |= v < 2 * cell;
+                b.v[c] = (float)x.v;
+                useful |= x.v < 2 * cell;
             }
             if (useful) done[hand].push_back({kv.first, b});
         } };
@@ -420,30 +555,54 @@ bool Field::build(const std::vector<Tube> &tubes, double wanted, const Look *loo
     }
 }
 
-// Naive surface nets: a vertex in every cell the surface crosses, a quad around every grid edge it crosses.
+// Surface nets: a vertex in every cell the surface crosses, a quad around every grid edge it crosses. Where two sheets of the surface cross
+// one cell each has its own vertex, else they would be pinched together.
 void Field::mesh(std::vector<Vec> &points, std::vector<uint32_t> &tri) const
 {
-    std::unordered_map<uint64_t, uint32_t> vertex;
-    auto corner = [&](int i, int j, int k) -> uint32_t {
-        auto it = vertex.find(key(i, j, k));
-        if (it != vertex.end()) return it->second;
+    struct Cell { uint32_t id[12]; };          // the vertex for each edge of the cell: axis * 4 + the other two coordinates of its lower end
+    std::unordered_map<uint64_t, Cell> cells;
+    auto edgeOf = [](int a, int b) { const int axis = (a ^ b) == 1 ? 0 : (a ^ b) == 2 ? 1 : 2, low = a & b; return axis * 4 + (axis == 0 ? low >> 1 : axis == 1 ? (low & 1) | (low >> 2) << 1 : low & 3); };
+    auto corner = [&](int i, int j, int k, int edge) -> uint32_t {
+        auto it = cells.find(key(i, j, k));
+        if (it != cells.end()) return it->second.id[edge];
         float v[8];
         for (int n = 0; n < 8; n++) v[n] = at(i + (n & 1), j + (n >> 1 & 1), k + (n >> 2));
-        Vec sum;
-        int count = 0;
-        for (int a = 0; a < 8; a++) for (int bit = 1; bit < 8; bit <<= 1) {
-            int b = a | bit;
-            if (a == b || (v[a] < 0) == (v[b] < 0)) continue;
-            double t = v[a] / (v[a] - v[b]);
-            Vec pa(a & 1, a >> 1 & 1, a >> 2), pb(b & 1, b >> 1 & 1, b >> 2);
-            sum = sum + pa + (pb - pa) * t;
-            count++;
+        int sheet[12];
+        for (int e = 0; e < 12; e++) sheet[e] = e;
+        auto join = [&](int a, int b) { const int from = sheet[a], to = sheet[b]; for (int &s : sheet) if (s == from) s = to; };
+        static const int faces[6][4] = {{0, 2, 6, 4}, {1, 3, 7, 5}, {0, 1, 5, 4}, {2, 3, 7, 6}, {0, 1, 3, 2}, {4, 5, 7, 6}};
+        for (auto &f : faces) {
+            int cut[4], n = 0;
+            for (int m = 0; m < 4; m++) if ((v[f[m]] < 0) != (v[f[(m + 1) & 3]] < 0)) cut[n++] = m;
+            auto e = [&](int m) { return edgeOf(f[m & 3], f[(m + 1) & 3]); };
+            if (n == 2) join(e(cut[0]), e(cut[1]));
+            else if (n == 4) {   // both cells at this face have to decide alike: by the value at the saddle
+                const double saddle = (double)v[f[0]] * v[f[2]] - (double)v[f[1]] * v[f[3]], sum = (double)v[f[0]] + v[f[2]] - v[f[1]] - v[f[3]];
+                const bool open = saddle * sum < 0;               // the two open corners are joined, so the lines run around the other two
+                const int m = (v[f[0]] < 0) == open ? 0 : 3;      // edges m and m + 1 meet in the corner m + 1
+                join(e(m), e(m + 1)); join(e(m + 2), e(m + 3));
+            }
         }
-        uint32_t id = (uint32_t)points.size();
-        sum = sum * (1.0 / count);
-        points.push_back(point(i + sum.x, j + sum.y, k + sum.z));
-        vertex[key(i, j, k)] = id;
-        return id;
+        Cell c;
+        for (int e = 0; e < 12; e++) c.id[e] = UINT32_MAX;
+        std::vector<std::pair<int, uint32_t>> known;
+        std::vector<int> count;
+        for (int a = 0; a < 8; a++) for (int bit = 1; bit < 8; bit <<= 1) {
+            const int b = a | bit;
+            if (a == b || (v[a] < 0) == (v[b] < 0)) continue;
+            const int e = edgeOf(a, b);
+            size_t s = 0;
+            while (s < known.size() && known[s].first != sheet[e]) s++;
+            if (s == known.size()) { known.push_back({sheet[e], (uint32_t)points.size()}); count.push_back(0); points.push_back(Vec()); }
+            const double t = v[a] / (v[a] - v[b]);
+            const Vec pa(a & 1, a >> 1 & 1, a >> 2), pb(b & 1, b >> 1 & 1, b >> 2);
+            c.id[e] = known[s].second;
+            points[c.id[e]] = points[c.id[e]] + pa + (pb - pa) * t;
+            count[s]++;
+        }
+        for (size_t s = 0; s < known.size(); s++) { Vec &p = points[known[s].second]; p = p * (1.0 / count[s]); p = point(i + p.x, j + p.y, k + p.z); }
+        cells[key(i, j, k)] = c;
+        return c.id[edge];
     };
     for (auto &kv : blocks) {
         int bi, bj, bk;
@@ -461,7 +620,7 @@ void Field::mesh(std::vector<Vec> &points, std::vector<uint32_t> &tri) const
                     int u = (axis + 1) % 3, w = (axis + 2) % 3;
                     uint32_t q[4];
                     const int du[4] = {-1, 0, 0, -1}, dw[4] = {-1, -1, 0, 0};
-                    for (int m = 0; m < 4; m++) { int e[3] = {c[0], c[1], c[2]}; e[u] += du[m]; e[w] += dw[m]; q[m] = corner(e[0], e[1], e[2]); }
+                    for (int m = 0; m < 4; m++) { int e[3] = {c[0], c[1], c[2]}; e[u] += du[m]; e[w] += dw[m]; const int low = (-du[m]) << u | (-dw[m]) << w; q[m] = corner(e[0], e[1], e[2], edgeOf(low, low | 1 << axis)); }
                     if (side < 0) std::swap(q[1], q[3]);
                     for (int m : {0, 1, 2, 0, 2, 3}) tri.push_back(q[m]);
                 }

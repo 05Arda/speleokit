@@ -64,9 +64,9 @@ int readStyle(Command &c, const std::string &path, Style &style)
         }
         else if (key == "note") style.notes.push_back(text(value));
         else if (!key.compare(0, 7, "rename ")) style.rename.push_back({text(trim(key.substr(7))), text(value)});
-        else if (key == "page" || key == "scale" || key == "views" || key == "section" || key == "cuts" || key == "legend" || key == "slope") style.options[key] = value;
+        else if (key == "page" || key == "scale" || key == "views" || key == "section" || key == "cuts" || key == "cut-content" || key == "legend" || key == "slope" || key == "overview") style.options[key] = value;
         else if (!antetKey(key).empty()) style.antet[antetKey(key)] = antetKey(key) == "logo" && !value.empty() && value[0] != '/' ? dir + value : text(value);
-        else return bad("is not known; choose from base column column-width text-size wall-width ink watermark-color font hide order note \"rename WORDS\" page scale views section cuts legend slope, or a title block key:" + antetKeys());
+        else return bad("is not known; choose from base column column-width text-size wall-width ink watermark-color font hide order note \"rename WORDS\" page scale views section cuts cut-content legend slope overview, or a title block key:" + antetKeys());
     }
     if (style.base.empty()) return c.fail(path + ": say which sheet it changes: base = framed or base = plain", USAGE_ERROR);
     return OK;

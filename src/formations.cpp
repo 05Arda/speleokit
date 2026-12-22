@@ -332,6 +332,7 @@ void addNoteSigns(Command &c, View &v, const std::vector<NoteSign> &signs, const
                 Item one = v.sk.items[bi];
                 taken.insert({bi, bk});
                 one.p = {s.placed && !v.section ? p : one.p[bk]};
+                one.of = {s.station};
                 one.big = big;
                 if (v.sk.items[bi].p.size() == 1) { v.sk.items[bi] = one; continue; }
                 v.sk.items[bi].p[bk] = Vec(NAN, NAN);   // drawn as an item of its own
@@ -373,10 +374,11 @@ void addNoteSigns(Command &c, View &v, const std::vector<NoteSign> &signs, const
         i.name = s.sign;
         i.loose = !s.placed || v.section;
         i.p = {p};
+        i.of = {s.station};
         i.big = big;
         v.sk.items.push_back(i);
     }
-    for (auto &i : v.sk.items) if (i.kind == "symbol") i.p.erase(std::remove_if(i.p.begin(), i.p.end(), [](const Vec &q) { return std::isnan(q.x); }), i.p.end());
+    for (auto &i : v.sk.items) if (i.kind == "symbol") for (size_t k = i.p.size(); k--;) if (std::isnan(i.p[k].x)) { i.p.erase(i.p.begin() + k); if (k < i.of.size()) i.of.erase(i.of.begin() + k); }
 }
 
 void hiddenButSketched(Command &c, const Result &r, const Scene &sc, bool section, const std::vector<Item> &items, const std::vector<NoteSign> &hidden)

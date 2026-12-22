@@ -25,41 +25,39 @@ double noise(const Vec &p, unsigned seed)
 static Vec shifted(const Vec &p, double s) { return Vec(p.x * s + 17.3, p.y * s + 5.7, p.z * s + 11.1); }
 
 double Look::height(double size) const { return relief * std::min(0.7, std::max(0.03, 0.12 * size)); }
-double Look::uneven(const Vec &p, double size, double floor) const
+// Relief of one width. The widths are fixed and only their shares change with the size of the passage: noise that is stretched along the
+// way would become finer and finer away from the origin.
+static double reliefOf(const Vec &p, double l, unsigned seed, double floor, double cell)
 {
-    const double a = height(size), l = std::min(5.0, std::max(0.5, 0.9 * size));
-    if (!(a > 0)) return 0;
+    auto shows = [&](double wave) { return smoothStep(1.5, 3, wave / cell); };   // what is finer than the grid would only make it rough
     const Vec q = shifted(p, 1 / l);
-    const double large = noise(q, seed) + 0.5 * noise(q * 2.1, seed + 1);
+    double v = 0;
+    if (shows(l) > 0) v += 0.9 * noise(q, seed) * shows(l) * (1 - 0.4 * floor);
+    if (shows(l / 2.1) > 0) v += 0.45 * noise(q * 2.1, seed + 1) * shows(l / 2.1) * (1 - 0.4 * floor);
     // Beds of rock: ledges that run level, a little wavy.
-    const double bed = noise(Vec(q.x * 0.6, q.y * 0.6, q.z * 5 + 0.7 * noise(q * 0.7, seed + 2)), seed + 3);
+    if (shows(l * 0.3) > 0) v += 0.5 * noise(Vec(q.x * 0.6, q.y * 0.6, q.z * 5 + 0.7 * noise(q * 0.7, seed + 2)), seed + 3) * shows(l * 0.3) * (1 - 0.85 * floor);
     // Hollows with sharp edges between them, as water leaves them.
-    const double hollow = fabs(noise(q * 3.3, seed + 4)) * 2 - 0.5;
-    return a * (0.9 * large * (1 - 0.4 * floor) + (0.5 * bed + 0.3 * hollow) * (1 - 0.85 * floor));
+    if (shows(l / 3.3) > 0) v += 0.3 * (fabs(noise(q * 3.3, seed + 4)) * 2 - 0.5) * shows(l / 3.3) * (1 - 0.85 * floor);
+    return v;
+}
+double Look::uneven(const Vec &p, double size, double floor, double cell) const
+{
+    if (!(relief > 0)) return 0;
+    const double k = log2(std::min(5.0, std::max(0.5, 0.9 * size)) / 5), low = std::floor(k), part = k - low;
+    const double fine = part < 1 ? reliefOf(p, 5 * exp2(low), seed, floor, cell) : 0;
+    return part > 0 ? fine * (1 - part) + reliefOf(p, 5 * exp2(low + 1), seed + 9, floor, cell) * part : fine;
 }
 
 // ---- shape ----
 
-double Room::radius(double d) const
-{
-    size_t i = 0;
-    const size_t n = wall.size();
-    while (i < n && wall[i].first <= d) i++;
-    const auto &a = wall[(i + n - 1) % n], &b = wall[i % n];
-    double from = a.first, to = b.first;
-    if (from > d) from -= 2 * M_PI;
-    if (to <= from) to += 2 * M_PI;
-    const double h = to - from, t = (d - from) / h, u = 1 - t;
-    return u * u * (1 + 2 * t) * a.second + t * u * u * h * slope[(i + n - 1) % n] + t * t * (3 - 2 * t) * b.second - t * t * u * h * slope[i % n];
-}
-
-void naturalShape(Scene &sc, Look &look, Chambers &own)
+void naturalShape(Scene &sc, Look &look)
 {
     std::map<long, std::vector<size_t>> at;      // station: its shots
     for (size_t i = 0; i < sc.legs.size(); i++) { at[sc.legs[i].from].push_back(i); at[sc.legs[i].to].push_back(i); }
     std::vector<Tube> out;
     for (auto &c : sc.cuts) { const Vec *p[4] = {&c.left, &c.right, &c.up, &c.down}; for (int i = 0; i < 4; i++) if (c.has[i]) look.keep.push_back(*p[i]); }
-    for (auto &s : sc.splays) look.keep.push_back(s.b);
+    for (auto &s : sc.splays) { look.keep.push_back(s.b); look.open.push_back({s.a, s.b}); }
+    for (auto &l : sc.legs) look.open.push_back({l.a, l.b});
 
     // Direction of the passage at a station, coming along shot i: halfway to the shot that carries on most nearly.
     auto heading = [&](size_t i, long station, const Vec &dir) {
@@ -80,8 +78,9 @@ void naturalShape(Scene &sc, Look &look, Chambers &own)
         Vec t = best + dir;
         return t * (1 / norm(t));
     };
-    for (size_t i = 0; i < sc.legs.size(); i++) {
-        const Tube &t = sc.tubes[i];
+    for (const Tube &t : sc.tubes) {
+        if (t.leg < 0) { out.push_back(t); continue; }
+        const size_t i = t.leg;
         const Vec d = t.b - t.a;
         const double len = norm(d), size = t.size();
         if (len < 0.2) { out.push_back(t); out.back().group = (int)i; continue; }
@@ -92,17 +91,23 @@ void naturalShape(Scene &sc, Look &look, Chambers &own)
             const double u = (double)k / n, s = smoothStep(0, 1, u), free = sin(M_PI * u);
             const Vec straight = t.a + d * u;
             Tube c;
+            c.soft = t.soft; c.leg = t.leg;
             Vec r = t.ra * (1 - s) + t.rb * s;
             c.ra = r * (1 / norm(r));
             for (int m = 0; m < 4; m++) {
                 const double v = t.da[m] + (t.db[m] - t.da[m]) * s;
                 c.da[m] = std::max(v, 0.0) * (1 + 0.35 * look.relief * free * noise(shifted(straight, 1 / std::max(1.0, 1.3 * size)), look.seed + 20 + m));
+                if (c.soft > 0) c.da[m] = std::max(c.da[m], std::min(v, 0.5));   // no narrower than somebody needs
             }
             // The curve through the stations, but never so far off that the measured line would leave the passage.
             Vec o = ta * (u * (1 - u) * (1 - u)) - tb * (u * u * (1 - u)) + d * (u * u * (3 - 2 * u) - u);
             o = o - dir * dot(o, dir);
             const double x = dot(o, c.ra), most = 0.4 * c.da[x > 0 ? 0 : 1], rise = 0.4 * c.da[o.z > 0 ? 3 : 2];
             const double f = std::min(fabs(x) > 1e-6 ? std::min(1.0, most / fabs(x)) : 1, fabs(o.z) > 1e-6 ? std::min(1.0, rise / fabs(o.z)) : 1);
+            if (c.soft > 0 && fabs(dir.z) > 0.7) {   // in a pitch the curve may lead to any side
+                const double least = 0.4 * std::min(std::min(c.da[0], c.da[1]), std::min(c.da[2], c.da[3])), off = norm(o) * f;
+                if (off > least) o = o * (least / off);
+            }
             c.a = straight + o * f;
             if (k) {
                 last.b = c.a;
@@ -113,114 +118,15 @@ void naturalShape(Scene &sc, Look &look, Chambers &own)
                 last.right = norm(g) > 0.25 * len / n ? Vec(g.y, -g.x) * (1 / norm(g)) : t.right;
                 last.group = (int)i;
                 auto end = [&](long station, const double *m) { return at[station].size() > 1 ? 0.0 : std::min(4.0, 0.5 * std::min(m[0] + m[1], m[2] + m[3])); };
-                last.endA = k == 1 ? end(sc.legs[i].from, t.da) : 0;
-                last.endB = k == n ? end(sc.legs[i].to, t.db) : 0;
+                last.endA = k > 1 ? 0 : t.soft > 0 ? t.endA : end(sc.legs[i].from, t.da);
+                last.endB = k < n ? 0 : t.soft > 0 ? t.endB : end(sc.legs[i].to, t.db);
                 out.push_back(last);
             }
             last = c;
         }
     }
-
-    // Wall shots all around a station outline a chamber; single ones stay side passages.
-    std::map<long, std::vector<size_t>> seen;
-    for (size_t i = 0; i < sc.splays.size(); i++) seen[sc.splays[i].station].push_back(i);
-    for (auto &kv : seen) {
-        std::unique_ptr<Room> room(new Room);
-        double up = 0.3, down = 0.3;
-        for (size_t i : at[kv.first]) {
-            const Tube &t = sc.tubes[i];
-            const double *d = sc.legs[i].from == kv.first ? t.da : t.db;
-            up = std::max(up, d[2]); down = std::max(down, d[3]);
-        }
-        const double roof = up, floor_ = down;   // as the passage was measured
-        const Vec here = sc.at[kv.first];
-        std::vector<Vec> tips;
-        for (size_t i : kv.second) tips.push_back(sc.splays[i].b - here);
-        for (auto &c : sc.cuts) if (c.station == kv.first) { if (c.has[0]) tips.push_back(c.left - here); if (c.has[1]) tips.push_back(c.right - here); }
-        auto steep = [](const Vec &v) { return fabs(v.z) > 1.5 * hypot(v.x, v.y); };
-        // One height serves the whole floor of a chamber, so a shot up a chimney or down a pit must not set it: no shot takes the
-        // chamber further than the passage was measured to go, or than half of the wall shots are away.
-        std::vector<double> away;
-        for (auto &v : tips) if (!steep(v) && hypot(v.x, v.y) >= 0.05) away.push_back(hypot(v.x, v.y));
-        std::sort(away.begin(), away.end());
-        const double middle = away.empty() ? 0 : (away[(away.size() - 1) / 2] + away[away.size() / 2]) / 2;
-        auto beyond = [&](const Vec &v) { return (steep(v) ? fabs(v.z) : fabs(v.z) / 0.8) > std::max(v.z < 0 ? floor_ : roof, middle); };
-        for (auto &v : tips) if (steep(v) && !beyond(v)) { if (v.z > 0) up = std::max(up, v.z); else down = std::max(down, -v.z); }
-        for (auto &v : tips) if (!steep(v) && !beyond(v)) {   // these have to lie on the wall between floor and roof
-            double &h = v.z < 0 ? down : up;
-            if (fabs(v.z) > 0.8 * h) h = fabs(v.z) / 0.8;
-        }
-        for (auto &v : tips) {
-            const double r = hypot(v.x, v.y), p = v.z < 0 ? 3.5 : 2.3;
-            if (steep(v) || r < 0.05 || beyond(v)) continue;
-            room->wall.push_back({atan2(v.y, v.x), r / pow(1 - pow(fabs(v.z) / (v.z < 0 ? down : up), p), 1 / p)});
-        }
-        std::sort(room->wall.begin(), room->wall.end());
-        auto &w = room->wall;
-        for (size_t i = 1; i < w.size();) if (w[i].first - w[i - 1].first < 0.07) { w[i - 1].second = std::max(w[i - 1].second, w[i].second); w.erase(w.begin() + i); } else i++;
-        double gap = 7;
-        for (size_t i = 0; i < w.size(); i++) { const double g = i + 1 < w.size() ? w[i + 1].first - w[i].first : w[0].first + 2 * M_PI - w[i].first; gap = i ? std::max(gap, g) : g; }
-        if (w.size() < 4 || gap > 2.8) {
-            for (size_t i : kv.second) {   // a passage that ends round, with its end at the measured point
-                Tube t = sc.tubes[sc.legs.size() + i];
-                const double len = norm(t.b - t.a);
-                const Vec d_ = t.b - t.a;   // up a chimney or down a pit it stays narrow
-                if (!(fabs(d_.z) > hypot(d_.x, d_.y) && fabs(d_.z) > (d_.z < 0 ? floor_ : roof))) for (size_t k : at[kv.first]) {   // as roomy as the passage it leaves, if it is long
-                    const double *d = sc.legs[k].from == kv.first ? sc.tubes[k].da : sc.tubes[k].db;
-                    t.da[0] = std::max(t.da[0], std::min(0.7 * std::min(d[0] + d[1], d[2] + d[3]) / 2, 0.15 * len));
-                }
-                const double end = std::min(0.6 * t.da[0], 0.4 * len);
-                if (end > t.db[0]) { t.b = t.a + (t.b - t.a) * (1 - end / len); t.db[0] = end; }
-                t.group = (int)(sc.legs.size() + i);
-                out.push_back(t);
-            }
-            continue;
-        }
-        const size_t n = w.size();
-        room->most = 0;
-        for (size_t i = 0; i < n; i++) {   // slopes that never overshoot a measured distance (Fritsch and Carlson)
-            const auto &a = w[(i + n - 1) % n], &b = w[i], &c = w[(i + 1) % n];
-            const double ha = b.first - a.first + (i ? 0 : 2 * M_PI), hb = c.first - b.first + (i + 1 < n ? 0 : 2 * M_PI);
-            const double sa = (b.second - a.second) / ha, sb = (c.second - b.second) / hb;
-            room->slope.push_back(sa * sb <= 0 ? 0 : 3 * (ha + hb) / ((2 * hb + ha) / sa + (hb + 2 * ha) / sb));
-            room->most = std::max(room->most, b.second);
-        }
-        room->up = up; room->down = down;
-        Shaft shaft{kv.first, 0, 0};
-        for (size_t i : kv.second) {   // what the chamber was not raised to is reached by a narrow passage of its own
-            const Vec v = sc.splays[i].b - here;
-            if (!beyond(v)) continue;
-            Tube one = sc.tubes[sc.legs.size() + i];
-            one.group = (int)(sc.legs.size() + i);
-            out.push_back(one);
-            if (v.z > 0) shaft.up = std::max(shaft.up, v.z); else shaft.down = std::max(shaft.down, -v.z);
-        }
-        if (shaft.up > 0 || shaft.down > 0) own.shafts.push_back(shaft);
-        Tube t;
-        t.a = t.b = here;
-        t.right = t.ra = t.rb = Vec(1, 0);
-        for (int i = 0; i < 4; i++) t.da[i] = t.db[i] = 0;
-        t.room = room.get();
-        t.group = (int)(sc.legs.size() + kv.second[0]);
-        out.push_back(t);
-        own.rooms.push_back(std::move(room));
-    }
     sc.tubes = out;
-}
-
-void openSight(const Scene &sc, Field &field)
-{
-    const double r = std::max(0.08, 1.2 * field.cell);
-    auto clear = [&](const Vec &a, const Vec &b, double stop) {
-        const double len = norm(b - a);
-        for (double s = 0; s <= len - stop; s += field.cell / 2) {
-            const Vec p = a + (b - a) * (len > 0 ? s / len : 0);
-            if (field.exact(p) < -0.4 * field.cell) continue;
-            field.add([&](const Vec &q) { return norm(q - p) - r; }, p - Vec(r, r, r), p + Vec(r, r, r));
-        }
-    };
-    for (auto &l : sc.legs) clear(l.a, l.b, 0);
-    for (auto &s : sc.splays) clear(s.a, s.b, r);
+    mendGround(sc);
 }
 
 void dropBubbles(Mesh &m)
@@ -237,7 +143,7 @@ void dropBubbles(Mesh &m)
     std::vector<uint32_t> t, now(m.p.size(), UINT32_MAX);
     for (size_t i = 0; i < m.t.size(); i += 3) {
         const double v = volume[top(m.t[i])];
-        if (v < most && fabs(v) < 0.02 * most) continue;
+        if (v < most && fabs(v) < std::min(5.0, 0.02 * most)) continue;
         for (int k = 0; k < 3; k++) { uint32_t &n = now[m.t[i + k]]; if (n == UINT32_MAX) { n = (uint32_t)p.size(); p.push_back(m.p[m.t[i + k]]); } t.push_back(n); }
     }
     m.p.swap(p); m.t.swap(t);

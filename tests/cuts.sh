@@ -188,4 +188,146 @@ printf 'From,To,Uzak,Klino,Pusula,L,R,U,D\n0,1,90,0,20,.5,.5,.6,.5\n1,2,90,0,30,
 ok lo-enter 0 'lo.wpj' $W enter lo.wpj L lo.csv --units m --write
 ok lo-map 0 'cross_sections: 1, 2, 3, 4' timeout 10 $W map lo.wpj lo.svg --cuts all
 ok lo-kml 0 'passage_polygons: 1' $W export lo.wpj kml lo.kml --at '0 37.1 31.1' --decl 5
+# What is known near a station stands in its estimated section. A passage to the north, 6 m wide and 3 m high: right is east.
+cat > fi.csv <<'END'
+From,To,Uzak,Klino,Pusula,L,R,U,D,Not
+-,0,,,,3,3,2,1,
+0,1,10,0,0,3,3,2,1,sarkit ve kil
+1,2,10,0,0,3,3,2,1,
+2,3,10,0,0,3,3,2,1,burada kesit
+3,4,10,0,0,3,3,2,1,a muddy section of the cave
+4,5,10,0,0,1,1,1,1,buyuk kaya
+5,6,10,0,0,20,20,12,3,balkon ve su
+6,7,10,0,0,3,3,2,1,kesit yok
+7,8,10,0,0,3,3,2,,cross section
+8,9,10,0,0,3,3,2,1,dikit su kaya cakil
+9,10,10,0,0,3,3,2,1,
+END
+ok fi-new 0 'fi.wpj' $W new fi.wpj Dolu
+ok fi-enter 0 'fi.wpj' $W enter fi.wpj F fi.csv --units m --write
+cat > inside.py <<'PY'
+# The signs in the sections of a sheet, in metres from the left end and from the floor of the outline, and whether they are inside.
+import re, sys
+s = open(sys.argv[1], encoding='utf-8').read()
+g = s[s.index('<g id="cross-sections"'):]
+depth = 0
+for m in re.finditer(r'<g\b|</g>', g):
+    depth += 1 if m.group(0) != '</g>' else -1
+    if not depth: g = g[:m.start()]; break
+scale = [float(q) for q in re.findall(r'\(1:(\d+)\)|(?:kesitler|Ölçek) 1:(\d+)', g) for q in q if q]
+scale = scale[-1] if scale else float(sys.argv[2])
+d = re.search(r'<path d="(M[^"]*C[^"]*)"', g).group(1)
+v = [float(q) for q in re.findall(r'-?\d+\.?\d*', d)]
+p = [(v[0], v[1])]
+for i in range(2, len(v) - 5, 6):   # the curve itself, not its handles
+    a, b, c, e = p[-1], v[i:i + 2], v[i + 2:i + 4], v[i + 4:i + 6]
+    for t in [k / 8 for k in range(1, 9)]: p.append(tuple(a[n] * (1 - t) ** 3 + 3 * b[n] * t * (1 - t) ** 2 + 3 * c[n] * t * t * (1 - t) + e[n] * t ** 3 for n in (0, 1)))
+def inside(x, y):
+    r = False
+    for (ax, ay), (bx, by) in zip(p, p[1:] + p[:1]):
+        if (ay > y) != (by > y) and x < (bx - ax) * (y - ay) / (by - ay) + ax: r = not r
+    return r
+left, low, top = min(q[0] for q in p), max(q[1] for q in p), min(q[1] for q in p)
+k, all_in, out = scale / 1000, True, []
+for x, y, z in re.findall(r'<g transform="translate\(([-\d.]+) ([-\d.]+)\) scale\(([\d.]+)\)', g):
+    x, y, z = float(x), float(y), float(z)
+    all_in &= all(inside(x + a * z, y + b * z) for a in (-.34, .34) for b in (-.45, .45))
+    out.append('at %.1f from %.1f to %.1f' % ((x - left) * k, (low - y - z / 2) * k, (low - y + z / 2) * k))
+print('inside' if all_in and out else 'OUTSIDE', 'high %.1f' % ((low - top) * k), '; '.join(out))
+PY
+ok fill-notes 0 "cross_section_content: A-A': stalactite (note), clay (note)" $W map fi.wpj f1.svg --format plain --cuts 1 --scale 1:200
+ok fill-says-assumed 0 "their place in the section is assumed: A-A': stalactite, clay" $W map fi.wpj f1.svg --format plain --cuts 1 --scale 1:200 --force
+ok fill-inside 0 'inside high 3.' python3 inside.py f1.svg 200
+ok fill-hangs 0 'from 2.' python3 inside.py f1.svg 200
+printf 'From,To,Uzak,Klino,Pusula,L,R,U,D,Not\n-,0,,,,3,3,2,1,\n0,1,10,0,0,3,3,2,1,cakil\n1,2,10,0,0,3,3,2,1,\n' > gr.csv
+ok fill-ground-new 0 'gr.wpj' $W new gr.wpj Zemin
+ok fill-ground-enter 0 'gr.wpj' $W enter gr.wpj G gr.csv --units m --write
+printf 'view cut 1\nwall 1:-3,-1 1:3,-1 1:3,2 1:-3,2\n' > own.txt
+ok fill-legend 0 '>Gravel<' sh -c "$W map gr.wpj g1.svg --cuts 1 --formations notes >/dev/null 2>&1; cat g1.svg"
+ok fill-drawn-stays 0 'none' sh -c "$W map gr.wpj g2.svg --format plain --cuts 1 --sketch own.txt 2>&1 | grep cross_section_content || echo none"
+ok fill-off 0 'none' sh -c "$W map fi.wpj f2.svg --format plain --cuts 1 --cut-content none 2>&1 | grep 'cross_section_content\|speleokit:' || echo none"
+ok fill-no-formations 0 'none' sh -c "$W map fi.wpj f2.svg --force --format plain --cuts 1 --formations none 2>&1 | grep cross_section_content || echo none"
+ok fill-default-format 0 'none' sh -c "$W map fi.wpj f2.svg --force --cuts 1 2>&1 | grep cross_section_content || echo none"
+ok fill-bad 2 '--cut-content is known or none' $W map fi.wpj f2.svg --force --cuts 1 --cut-content all
+ok fill-many 0 "A-A': water (note, depth not known), stalagmite (note), boulders (note), gravel (note)" $W map fi.wpj f3.svg --format framed --cuts 9 --scale 1:200
+ok fill-many-inside 0 'inside high 3.' python3 inside.py f3.svg 200
+# From the plan of the sketch: at its side, if it is at most 2 m before or behind the section
+printf 'view plan\nsymbol stalagmite 2:2,0.5\nsymbol column 2:-1.5,0\nsymbol crystal 2:0,5\nboulder 2:0.2,-0.5 2:1,-0.5 2:1,0.5 2:0.2,0.5\nstream 0:-2,0 1:-2.4,0 2:-2.4,0 3:-2,0\n' > side.txt
+ok side-content 0 "A-A': stream (sketch, depth not known), boulder 1.1 m wide, height not known (sketch), stalagmite (sketch), column (sketch)" $W map fi.wpj h1.svg --format plain --cuts 2 --sketch side.txt --scale 1:200
+ok side-far 0 'none' sh -c "$W map fi.wpj h1.svg --force --format plain --cuts 2 --sketch side.txt 2>&1 | grep 'content.*crystal' || echo none"
+printf 'view plan\nsymbol stalagmite 2:2,0.5\n' > one.txt
+ok side-right-map 0 'cross_sections: A=2' $W map fi.wpj h2.svg --format plain --cuts 2 --sketch one.txt --scale 1:200
+ok side-right 0 'inside high 3.1 at 5.' python3 inside.py h2.svg 200
+printf 'view section\nboulder 2:-0.6,-1 2:0.6,-1 2:0.6,0.1 2:-0.6,0.1\nwater 1:0,-0.4 2:1,-0.4 2:1,-1 1:0,-1\n' > long.txt
+ok long-section 0 "A-A': water (long section), boulder 1.5 m high (long section)" $W map fi.wpj h3.svg --format plain --cuts 2 --sketch long.txt --section 0
+ok turned-off-by-fact 0 'none' sh -c "$W fact fi.wpj 'map cut-content' none >/dev/null 2>&1; $W map fi.wpj h4.svg --format plain --cuts 1 2>&1 | grep cross_section_content || echo none; $W fact fi.wpj 'map cut-content' --remove >/dev/null 2>&1"
+# Known sizes at the scale of the section
+ok size-fact 0 'formation 2 stalagmite' $W fact fi.wpj 'formation 2 stalagmite' 'height 1.5 at 1,0'
+ok size-map 0 "A-A': stalagmite 1.5 m high (fact)" $W map fi.wpj z1.svg --format plain --cuts 2 --scale 1:200
+ok size 0 'inside high 3.1 at 4.0 from 0.' python3 inside.py z1.svg 200
+ok size-top 0 'from 0.1 to 1.6' python3 inside.py z1.svg 200
+ok size-too-high 0 'stalagmite 9.0 m high, drawn smaller to fit (fact)' sh -c "$W fact fi.wpj 'formation 2 stalagmite' 'height 9' >/dev/null; $W map fi.wpj z2.svg --format plain --cuts 2 --scale 1:200 2>&1"
+ok size-too-high-inside 0 'inside' python3 inside.py z2.svg 200
+$W fact fi.wpj 'formation 2 stalagmite' --remove > /dev/null
+# Wall shots all around in one plane are the outline; it is no egg through the LRUDs
+python3 - <<'PY'
+import math
+def shot(x, y): return '1,ws,%.3f,%.2f,%d,,,,' % (math.hypot(x, y), math.degrees(math.atan2(y, abs(x))), 90 if x >= 0 else 270)
+pts = [(2, -.9), (3, -.8), (3, .1), (1.2, .3), (1, 1.8), (-.4, 2), (-.6, .6), (-2, .5), (-2.5, -.2), (-2, -1), (.8, -1)]
+head = ['From,To,Uzak,Klino,Pusula,L,R,U,D', '-,0,,,,3,3,2,1']
+def write(name, rows): open(name, 'w').write('\n'.join(rows) + '\n')
+write('ri.csv', head + ['0,1,10,0,0,2.5,3,2,1'] + [shot(*p) for p in pts] + ['1,2,10,0,0,3,3,2,1'])
+# Left, right and up at 1, shots down to both sides: enough. At 2 only left and right.
+write('in.csv', head + ['0,1,10,0,0,2,2,2,', '1,ws,2,-45,90,,,,', '1,ws,2,-45,270,,,,', '1,2,10,0,0,2,2,,', '2,3,10,0,0,2,2,2,1'])
+# A passage that leaves to the east in the plane of the section, and a loop in that plane around a pillar
+write('jn.csv', head[:1] + ['-,0,,,,1,1,1,1', '0,1,10,0,0,1,1,1,1', '1,2,10,0,0,1,1,1,1', '1,1a,12,0,90,.5,.5,.6,.5'])
+write('lp.csv', head[:1] + ['-,0,,,,.5,.5,.5,.5', '0,1,10,0,0,.5,.5,.5,.5', '1,ws,6,0,90,,,,', '1,ws,6,85,90,,,,', '1,2,10,0,0,.5,.5,.5,.5', '1,a,4,0,90,.5,.5,.5,.5', 'a,b,4,90,0,.5,.5,.5,.5', 'b,c,4,0,270,.5,.5,.5,.5', 'c,1,4,-90,0,,,,'])
+PY
+for n in ri in jn lp; do
+    ok $n-new 0 "$n.wpj" $W new $n.wpj Deneme
+    ok $n-enter 0 "$n.wpj" $W enter $n.wpj S$n $n.csv --units m --write
+done
+ok ring 0 'cross_sections_outlined_by_wall_shots: 1 (11)' $W map ri.wpj ri.svg --format plain --cuts 1 --scale 1:100
+ok ring-shape 0 'through the shots' python3 - ri.svg <<'PY'
+import re, sys
+s = open(sys.argv[1], encoding='utf-8').read()
+g = s[s.index('<g id="cross-sections"'):]
+scale = [q for q in re.findall(r'\(1:(\d+)\)|kesitler 1:(\d+)', g) for q in q if q]
+k = float(scale[-1] if scale else 100) / 1000
+d = re.search(r'<path d="(M[^"]*C[^"]*)"', g).group(1)
+v = [float(q) for q in re.findall(r'-?\d+\.?\d*', d)]
+p = [(v[0], v[1])] + [(v[i + 4], v[i + 5]) for i in range(2, len(v) - 5, 6)]
+left, low = min(q[0] for q in p), max(q[1] for q in p)
+m = [((x - left) * k - 2.5, (low - y) * k - 1) for x, y in p]
+near = lambda x, y: any(abs(a - x) < .06 and abs(b - y) < .06 for a, b in m)
+print('through the shots' if near(1.2, .3) and near(1, 1.8) and near(-.6, .6) and not near(2.1, 1.4) else m)
+PY
+ok incomplete 0 'cross_sections: A=1' $W map in.wpj in.svg --format plain --cuts 1
+ok incomplete-too-little 2 'station 2 has no complete LRUD' $W map in.wpj in2.svg --format plain --cuts 2
+cat > lines.py <<'PY'
+import re, sys
+s = open(sys.argv[1], encoding='utf-8').read()
+d = re.search(r'<path d="(M[^"]*C[^"]*)"', s[s.index('<g id="cross-sections"'):]).group(1)
+print('closed' if d[-1] == 'Z' else 'open', d.count('M'))
+PY
+ok side-passage-map 0 'A=1' $W map jn.wpj jn.svg --format plain --cuts 1
+ok side-passage 0 'open 1' python3 lines.py jn.svg
+ok pillar-map 0 'A=1' $W map lp.wpj lp.svg --format plain --cuts 1
+ok pillar 0 'closed 2' python3 lines.py lp.svg
+# Places: those that the notes ask for first
+ok cuts 0 'asked_for_in_notes: 3' $W cuts fi.wpj
+ok cuts-impossible 0 'asked_for_but_not_possible: 8' $W cuts fi.wpj
+ok cuts-first 0 '1,3,yes,LRUD' $W cuts fi.wpj --csv
+ok cuts-note 0 'burada kesit' $W cuts fi.wpj --limit 1
+ok cuts-json 0 '"possible":"no"' $W cuts fi.wpj --json
+ok cuts-reason 0 'its note tells of a ledge or balcony, water' $W cuts fi.wpj
+ok cuts-largest 0 'the largest section of all (40.0 m wide, 15.0 m high)' $W cuts fi.wpj
+ok cuts-auto 0 'auto: 3,' $W cuts fi.wpj
+ok cuts-same 0 'same' sh -c "$W cuts fi.wpj 2>/dev/null | sed -n 's/^auto: //p' | tr , '\n' | sort > x1; $W map fi.wpj a2.svg --format plain 2>/dev/null | sed -n 's/^cross_sections: //p' | sed 's/, /\n/g' | sed 's/.*=//' | sort > x2; grep -q 3 x1 && cmp x1 x2 && echo same"
+ok cuts-missed 0 'Notes ask for a cross section that is not on the sheet: 3 "burada kesit", 8 "cross section"' $W map fi.wpj a3.svg --format plain --cuts 1
+ok cuts-missed-details 0 'only 8' sh -c "$W map fi.wpj de.svg --format plain --cuts 3 --page A3 --detail 1:100 > de.out 2>&1 || exit 1; grep -q 'detail_sheets: [2-9]' de.out && ! grep 'Notes ask.*burada' de.out && grep -q 'Notes ask.*: 8' de.out && echo only 8"
+ok cuts-rings 0 'the surveyors measured its outline (11 wall shots in one plane)' $W cuts ri.wpj
+# A hall beside small passages: each at a scale at which something can be seen, and it says so
+ok own-scale 0 'cross_sections_at_another_scale' $W map fi.wpj o1.svg --format plain --cuts 1,6,9 --page A3 --scale 1:750
+ok own-scale-names 0 '(1:' grep -A400 'id="cross-sections"' o1.svg
 [ $fails -eq 0 ] && echo "all tests of cross sections passed" || { echo "$fails failed"; exit 1; }

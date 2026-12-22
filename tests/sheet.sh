@@ -130,4 +130,138 @@ printf 'ink = #000000\n' > nobase.sheet
 ok template-nobase 2 'base = framed' $W map m.wpj t6.svg --format nobase.sheet
 sed 's/^# \([a-z-]* = [^#]*\)/\1/; s/^# \(rename [^#]*\)/\1/; /^logo/d' "$R/templates/example.sheet" > all.sheet
 ok template-example 0 'template: ' $W map m.wpj t7.svg --format all.sheet
+# A tall cave: with page and scale both given it has to fit in height too, also without cross sections
+printf 'From,To,Uzak,Klino,Pusula,L,R,U,D,Not\n-,0,,,,1,1,2,1,\n0,1,30,-20,2,1,1,2,1,\n1,2,30,-5,358,1,1,2,1,\n2,3,30,-20,3,1,1,2,1,\n3,4,30,5,356,1,1,2,1,\n' > tall.csv
+$W new tall.wpj Kuyu >/dev/null; $W enter tall.wpj TALL tall.csv --units m --write >/dev/null
+for f in plain framed; do for v in plan,section plan section; do
+    ok "fits-$f-$v" 2 'the largest scale that fits is 1:' $W map tall.wpj tall.svg --format $f --page A4 --scale 1:250 --views $v --cuts none --section 0 --force
+done; done
+fitting=$($W map tall.wpj tall.svg --format plain --page A4 --scale 1:250 --cuts none --section 0 2>&1 | sed -n 's/.*that fits is \(1:[0-9]*\).*/\1/p')
+ok fits-named 0 "scale: $fitting" $W map tall.wpj tall.svg --format plain --page A4 --scale "$fitting" --cuts none --section 0 --force
+# A long cave, mostly 1.2 m wide with rooms of 6 m, a side passage and many signs
+python3 - <<'PY'
+import math
+rows = ['From,To,Uzak,Klino,Pusula,L,R,U,D,Not', '-,0,,,,1,1,2,1,']
+for i in range(24):
+    w = 3 if i % 8 == 0 else 0.6
+    rows.append(f'{i},{i+1},12,{-5 if i % 2 else 4},{70 + 35 * math.sin(i / 3):.0f},{w},{w},2,1,')
+for i in range(5):
+    rows.append(f"{'12' if i == 0 else 'b%d' % i},b{i+1},10,3,{170 + 5 * i},0.8,0.8,2,1,")
+open('long.csv', 'w').write('\n'.join(rows) + '\n')
+sketch = ['view plan', 'text 9:1,0 Room', 'stream 20:0,0 21:0,0 22:0,0']
+for i in range(1, 24): sketch += [f'symbol stalagmite {i}:0,0', f'symbol stalagmite {i}:0.4,0.2']
+open('long.txt', 'w').write('\n'.join(sketch) + '\n')
+PY
+$W new long.wpj Uzun >/dev/null; $W enter long.wpj LONG long.csv --units m --write >/dev/null
+L="$W map long.wpj"; S="--format plain --sketch long.txt"
+cat > read.py <<'PY'
+# What lies where on a sheet, from the SVG: reads wall widths, signs, walls and texts of the plan
+import re, sys
+s = open(sys.argv[2], encoding='utf-8').read()
+def group(name):
+    m = re.search(r'<g id="' + name + '"[^>]*>(.*?)</g>', s, re.S)
+    return m.group(1) if m else ''
+if sys.argv[1] == 'width':
+    print('thin' if max(float(w) for w in re.findall(r'<path [^>]*stroke-width="([\d.]+)"', group('plan-walls'))) <= 0.3 else 'thick')
+elif sys.argv[1] == 'texts':     # no two texts of the plan lie on one another
+    boxes = []
+    for x, y, z, rest, t in re.findall(r'<text x="([-\d.]+)" y="([-\d.]+)" font-size="([\d.]+)"([^>]*)>([^<]*)<', s):
+        x, y, z = float(x), float(y), float(z)
+        w = 0.5 * z * len(t)
+        left = x - w / 2 if 'middle' in rest else x - w if 'end"' in rest else x
+        boxes.append((left, y - 0.7 * z, left + w, y, t))
+    bad = [(a[4], b[4]) for i, a in enumerate(boxes) for b in boxes[i + 1:] if min(a[2], b[2]) - max(a[0], b[0]) > 0.4 and min(a[3], b[3]) - max(a[1], b[1]) > 0.4]
+    print('clear' if boxes and not bad else bad)
+elif sys.argv[1] == 'signs':     # no sign lies on a wall or on another sign
+    line = []
+    for d in re.findall(r' d="([^"]*)"', group('plan-walls')):
+        n = [float(x) for x in re.findall(r'-?\d+\.?\d*', d)]
+        p = list(zip(n[::2], n[1::2]))
+        for a, b, c, e in zip(p[::3], p[1::3], p[2::3], p[3::3]):
+            for k in range(20):
+                t = k / 20
+                line.append(tuple((1 - t) ** 3 * a[i] + 3 * t * (1 - t) ** 2 * b[i] + 3 * t * t * (1 - t) * c[i] + t ** 3 * e[i] for i in (0, 1)))
+    layer = s[s.index('id="plan-symbols'):s.index('id="legend')]
+    signs = [tuple(map(float, m)) for m in re.findall(r'<g transform="translate\(([-\d.]+) ([-\d.]+)\)[^"]*scale\(([\d.]+)\)', layer)]
+    on = lambda a, b, h: abs(a[0] - b[0]) < h and abs(a[1] - b[1]) < h
+    bad = [q for q in signs if q[2] < 2 or any(on(q, w, 0.4 * q[2]) for w in line)]
+    bad += [(a, b) for i, a in enumerate(signs) for b in signs[i + 1:] if on(a, b, 0.4 * (a[2] + b[2]))]
+    print('clear' if len(signs) > 5 and len(line) > 100 and not bad else (len(signs), len(line), bad))
+PY
+ok small-walls 0 'thin' sh -c "$L a.svg $S --page A4 --overview off >/dev/null 2>&1; python3 read.py width a.svg"
+ok small-texts 0 'clear' python3 read.py texts a.svg
+ok small-signs 0 'clear' python3 read.py signs a.svg
+$L b.svg $S --page A3 --scale 1:1000 --views plan --overview off >/dev/null 2>&1
+ok middle-signs 0 'clear' python3 read.py signs b.svg
+ok middle-texts 0 'clear' python3 read.py texts b.svg
+ok small-overview 0 'overview without signs' $L a1.svg $S --page A3
+$L a0.svg $S --page A3 --cut-content none >/dev/null 2>&1   # sections would show some signs
+ok small-overview-legend 0 'none' sh -c 'grep -q "Dikit</text>" a0.svg || echo none'
+ok small-overview-names 0 '>Room<' cat a1.svg
+ok small-overview-off 0 'Dikit</text>' sh -c "$L a2.svg $S --page A3 --overview off >/dev/null 2>&1; cat a2.svg"
+ok large-no-overview 0 'none' sh -c "$W map m.wpj a3.svg --format plain --sketch ground.txt 2>&1 | grep '^overview' || echo none"
+ok large-overview-on 0 'overview: true' $W map m.wpj a3.svg --format plain --sketch ground.txt --overview on --force
+ok overview-value 2 '--overview is auto, on or off' $L a4.svg $S --overview maybe
+ok overview-format 2 'needs --format framed or plain' $L a4.svg --overview on
+# Two equal signs side by side are drawn as one
+printf 'view plan\nsymbol stalagmite 1:0,0 1:0.2,0.1 3:0,0\n' > twins.txt
+$W map m.wpj tw.svg --format plain --sketch twins.txt --views plan --formations none >/dev/null 2>&1
+ok twins 0 'signs 2' sh -c 'echo signs $(sed -n "/id=.plan-symbols/,/^    <\/g>/p" tw.svg | grep -c "scale(")'
+# Detail sheets: together they show every station once, each with its number, its signs and the way on
+ok detail 0 'detail_sheets: ' $L d.svg $S --page A3 --detail 1:500
+N=$(ls d-*.svg | wc -l)
+ok detail-title 0 "Detay 1/$N" cat d-1.svg
+ok detail-signs 0 'Dikit</text>' cat d-1.svg
+ok detail-scale 0 '1:500 (m)' cat d-1.svg
+ok detail-frames 0 "frames $N" sh -c 'echo frames $(sed -n "/id=.detail-frames/,/<\/g>/p" d.svg | grep -c "<rect")'
+ok detail-seams 0 'id="plan-seams"' cat d-1.svg
+ok detail-neighbour 0 'Komşu paftadaki galeri' cat d-1.svg
+ok detail-stations 0 'every station once' python3 - "$W" <<'PY'
+import subprocess, sys
+out = subprocess.run([sys.argv[1], 'map', 'long.wpj', 'd.svg', '--format', 'plain', '--sketch', 'long.txt', '--page', 'A3', '--detail', '1:500', '--force'], capture_output=True, text=True).stdout
+lines = out.splitlines()
+head = next(i for i, l in enumerate(lines) if l.startswith('file') and 'stations' in l)
+at = lines[head].index('stations')
+seen = [s for l in lines[head + 1:] if l.startswith('d-') for s in l[at:].split()]
+want = [str(i) for i in range(25)] + ['b%d' % i for i in range(1, 6)]
+print('every station once' if sorted(seen) == sorted(want) else (sorted(seen), out))
+PY
+cp d-2.svg d-2.old
+ok detail-same 0 'same' sh -c "$L d.svg $S --page A3 --detail 1:500 --force >/dev/null 2>&1; cmp d-2.svg d-2.old && echo same"
+# Where a part ends, both its walls go on beyond the dashed line
+ok detail-both-walls 0 'both' python3 - d-?.svg <<'PY'
+import re, sys
+def cross(p, q, a, b):
+    side = lambda u, v, w: (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
+    return side(p, q, a) * side(p, q, b) < 0 and side(a, b, p) * side(a, b, q) < 0
+bad, seams = [], 0
+for f in sys.argv[1:]:
+    s = open(f, encoding='utf-8').read()
+    group = lambda name: re.search(r'<g id="' + name + r'"[^>]*>(.*?)</g>', s, re.S).group(1)
+    edges = []
+    for d in re.findall(r' d="([^"]*)"', group('plan-walls')):
+        n = [float(x) for x in re.findall(r'-?\d+\.?\d*', d)]
+        p = list(zip(n[::2], n[1::2]))
+        edges += zip(p, p[1:])
+    for l in re.findall(r'<line x1="([-\d.]+)" y1="([-\d.]+)" x2="([-\d.]+)" y2="([-\d.]+)"', group('plan-seams')):
+        x = [float(v) for v in l]
+        seams += 1
+        if sum(cross(x[:2], x[2:], a, b) for a, b in edges) < 2: bad.append((f, l))
+print('both' if seams > 1 and not bad else (seams, bad))
+PY
+ok detail-or-around 2 '--around makes one sheet' $L d2.svg $S --page A3 --detail 1:500 --around 1 --force
+ok detail-force 3 'exists; add --force' sh -c "rm d.svg; $L d.svg $S --page A3 --detail 1:500"
+ok detail-pdf 0 'd-1.pdf' $L d.pdf $S --page A3 --detail 1:500 --cuts all
+ok detail-png 0 'd-1.png' $L d.png --format framed --sketch long.txt --page A3 --detail 1:500 --dpi 60
+ok detail-files 0 'all there' sh -c '[ -s d-2.pdf ] && [ -s d-2.png ] && echo all there'
+ok detail-page 0 '420x297' $L e.svg $S --page A3 --detail 1:500 --detail-page A3
+printf 'base = plain\nink = #102030\n' > ink.sheet
+ok detail-template 0 '#102030' sh -c "$L i.svg --format ink.sheet --page A3 --detail 1:500 >/dev/null 2>&1; cat i-1.svg"
+ok detail-too-large 2 'use a smaller scale' $L h.svg $S --detail 1:10
+ok detail-nothing-written 0 'none' sh -c 'ls h*.svg 2>/dev/null || echo none'
+ok detail-format 2 'needs --format framed or plain' $L h.svg --detail 1:500
+ok around 0 'stations: ' $L r.svg $S --around 10,13
+ok around-title 0 'Detay: 10 - 13' cat r.svg
+ok around-scale 0 '1:200 (m)' sh -c "$L r2.svg $S --around 10 --scale 1:200 >/dev/null 2>&1; cat r2.svg"
+ok around-unknown 4 'no station 99' $L r3.svg $S --around 99
 [ $fails -eq 0 ] && echo "all framed tests passed" || { echo "$fails failed"; exit 1; }

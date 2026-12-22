@@ -108,6 +108,11 @@ struct Sheet {
     const bool bare;                  // the plain sheet: no frames
     double edge = 10, head = 7;       // margin of the page; height of the heading over a drawing (times u)
     double offX = 0, offY = 0;        // of the first drawing, from the middle of its panel
+    SheetPlan *plan_ = nullptr;       // set if this is one sheet of several
+    bool overview = false;            // the passage is too narrow on this paper for signs
+    double wall = 0, low = 0;         // width of the walls in mm; how far the column reaches down if something lies below it, else 0
+    std::map<std::string, long> dropped;   // what the overview leaves out
+    long homeless = 0, crowded = 0, dry = 0;   // signs without room; texts that still touch something
     std::set<std::string> used;       // what the legend has to explain
     Symbols signs;
     int fault = 0;
@@ -118,6 +123,7 @@ struct Sheet {
 
     Sheet(Command &c, const Result &r, std::vector<View> &v, const Antet &a, const Style &style) : c(c), r(r), views(v), a(a), style(style), bare(c.get("format") == "plain"), signs(c.get("symbols")) { signs.standard(); o.rename = &style.rename; if (bare) { edge = 12; head = v.size() > 1 ? 6 : 0; } }
 
+    double usualWall() const { return (bare ? 0.65 : 0.5) * sqrt(u) * style.wall; }
     std::string width(double w) const { return std::string(INK) + mm(w * std::max(1.0, sqrt(u))) + "\""; }
     // Text that has to fit: smaller if it is long.
     void fit(double x, double y, double size, double most, const std::string &t, const std::string &more = "")
@@ -129,6 +135,7 @@ struct Sheet {
     std::string name(long id) const { return text(stationName(r, id)); }
 
     bool layout(double n);
+    bool arrange(double n);
     void plan(View &v);
     void legend(double x, double y, double w, double h);
     void titleBlock(double x, double y, double w, double h);
@@ -143,15 +150,34 @@ struct Sheet {
     void watermark();
     Box corner() const;
     bool settle(double m);
+    void setPage(double w, double h)
+    {
+        pw = w; ph = h;
+        u = bare ? 0.9 * std::min(1.8, sqrt(std::min(w, h) / 210)) : std::min(1.7, std::max(0.7, sqrt(h / 297) * (h < 297 ? sqrt(h / 297) : 1)));
+        u *= style.text;
+    }
+    void keyMap(double x, double y, double w, double h);
+    double keyRoom() const { return plan_ && !plan_->key.empty() ? 34 * u : 0; }
+    double columnNeeds() const { return ((ph > pw ? 38 + 74 : 31 + 60) + 11 + 23 + 10 * 7) * u + keyRoom(); }   // logo, text, scale and ten lines of legend
     void northAndScale();
     void depthBox(const Vec &m, const std::string &t, bool section);
     void ground(View &v, const std::function<Vec(const Vec &)> &on, const std::vector<Line> &outline, const std::vector<Line> &signsThere);
 };
 }
 
+static const double SIGN = 3.6;                    // times u: a sign
 static const double TITLE = 15, BLOCK = 56, STRIP = 8;   // times u
 
 bool Sheet::layout(double n)
+{
+    const bool shrink = cuts.shrink;           // cross sections at a smaller scale only if they have no room anywhere
+    cuts.shrink = false;
+    bool ok = arrange(n);
+    cuts.shrink = shrink;
+    return ok || (shrink && !cuts.empty() && arrange(n));
+}
+
+bool Sheet::arrange(double n)
 {
     const double m = 1000 / n, pad = std::max((bare ? 9 : 12) * u, cuts.empty() || cuts.oneRow ? 0 : cuts.markRoom(u)), W = pw - 2 * edge - column() - (bare ? 6 * u : 0), H = ph - 2 * edge - (bare ? 0 : TITLE * u);
     std::vector<double> w, h;
@@ -161,7 +187,8 @@ bool Sheet::layout(double n)
     for (size_t i = 0; i < w.size(); i++) { ws += w[i]; hs += h[i]; wm = std::max(wm, w[i]); hm = std::max(hm, h[i]); }
     const double left = edge + (style.left ? column() + gutter() : 0), top = edge + (bare ? 0 : TITLE * u);
     cuts.x = left; cuts.w = W;
-    if (wm <= W && cuts.pack(n, W, H - hs, u)) {   // plan, cross sections, long section, one below the other
+    low = 0;
+    if (wm <= W && hs <= H && cuts.pack(n, W, H - hs, u)) {   // plan, cross sections, long section, one below the other
         const double high = cuts.height, extra = (H - hs - high) / views.size();
         double y = top;
         for (size_t i = 0; i < views.size(); i++) {
@@ -172,14 +199,120 @@ bool Sheet::layout(double n)
         }
         if (bare || settle(m)) return true;
     }
-    if (ws <= W && cuts.pack(n, W, H - hm, u)) {   // a deep cave: long section beside the plan
+    if (ws <= W && hm <= H && cuts.pack(n, W, H - hm, u)) {   // a deep cave: long section beside the plan
         const double high = cuts.height, extra = (W - ws) / views.size();
         double x = left;
         for (size_t i = 0; i < views.size(); i++) { View &v = views[i]; v.x = x; v.y = top; v.w = w[i] + extra; v.h = H - high; x += v.w; }
         cuts.y = top + H - high;
+        if (bare || settle(m)) return true;
+    }
+    // Fuller pages, only where the usual ones have no room: the long section in the corner beside the plan, on the plain sheet also below the
+    // column at the side, and the cross sections over it.
+    if (views.size() == 2 && !views[0].section && h[0] <= H && h[1] <= H) {
+        const bool under = bare && !style.left && w[0] + w[1] > W && H - h[1] >= columnNeeds();
+        const double wide = under ? pw - 2 * edge : W;
+        if (w[0] + w[1] <= wide && w[0] < W && cuts.pack(n, W - w[0], H - h[1], u)) {
+            const double extra = std::max(0.0, under ? std::min(W, wide - w[1]) - w[0] : W - w[0] - w[1]) / 2;
+            View &p = views[0], &q = views[1];
+            p.x = left; p.y = top; p.w = w[0] + (under ? 0 : extra); p.h = H;
+            q.x = left + p.w; q.w = wide - p.w; q.h = h[1]; q.y = top + H - h[1];
+            cuts.x = q.x; cuts.w = W - p.w; cuts.y = top;
+            if (!bare) { if (cuts.empty()) { q.y = top; q.h = H; } else cuts.height = H - h[1]; }
+            if (under) low = q.y - 4 * u;
+            if (cuts.pack(n, cuts.w, H - h[1], u)) { if (!bare && !cuts.empty()) cuts.height = H - h[1]; if (bare || settle(m)) return true; }
+            low = 0;
+        }
+    }
+    if (wm < W && hs <= H && !cuts.empty() && cuts.pack(n, W - wm, H, u)) {   // cross sections beside a tall drawing
+        const double extra = (H - hs) / views.size();
+        double y = top;
+        for (size_t i = 0; i < views.size(); i++) { View &v = views[i]; v.x = left; v.w = wm; v.y = y; v.h = h[i] + extra; y += v.h; }
+        cuts.x = left + wm; cuts.w = W - wm; cuts.y = top;
+        if (!bare) cuts.height = H;
         return bare || settle(m);
     }
     return false;
+}
+
+// How wide the passage is, measured square to the shots and weighted with their length: views[].quarter and .middle.
+static void measure(View &v)
+{
+    v.quarter = v.middle = 0;
+    std::vector<Line> walls = v.walls;
+    if (walls.empty()) for (auto &i : v.sk.items) if (i.kind == "wall") walls.push_back(flattened(i.p, i.closed));
+    if (walls.empty()) return;
+    std::vector<std::pair<double, double>> all;   // width, length of passage
+    double sum = 0;
+    for (auto &l : v.sc.legs) {
+        const Vec a = v.flat(l.a), d = v.flat(l.b) - a;
+        const double length = norm(d);
+        if (length < 0.05) continue;
+        const Vec side(-d.y / length, d.x / length);
+        const int n = 1 + (int)std::min(200.0, length / 1.5);
+        for (int i = 0; i < n; i++) {
+            const Vec p = a + d * ((i + 0.5) / n);
+            const double x = reachLines(p, side, walls), y = reachLines(p, side * -1, walls);
+            if (x > 1e8 || y > 1e8 || !(v.walls.empty() || insideLines(p, walls))) continue;
+            all.push_back({x + y, length / n});
+            sum += length / n;
+        }
+    }
+    std::sort(all.begin(), all.end());
+    double run = 0;
+    for (auto &w : all) { if (run < sum / 4) v.quarter = w.first; if (run < sum / 2) v.middle = w.first; run += w.second; }
+}
+
+// Walls of a passage that is too narrow for two lines of this width move apart, so that some white stays between them; the others stay
+// where they are. l: in metres; all: closed lines; k: mm for a metre.
+static Line widened(const Line &l, bool closed, const std::vector<Line> &all, double k, double width)
+{
+    static const double WHITE = 0.2;           // mm
+    const size_t n = l.size();
+    auto after = [&](size_t i) { return i + 1 < n ? i + 1 : closed ? 0 : i; };
+    auto before = [&](size_t i) { return i ? i - 1 : closed ? n - 1 : i; };
+    std::vector<double> off(n), wide(n);
+    std::vector<Vec> out(n);
+    double most = 0;
+    for (size_t i = 0; i < n; i++) {
+        const Vec d = l[after(i)] - l[before(i)];
+        const double length = norm(d);
+        if (length < 1e-9) continue;
+        Vec in(-d.y / length, d.x / length);
+        if (!insideLines(l[i] + in * 0.01, all)) { if (insideLines(l[i] - in * 0.01, all)) in = in * -1; else continue; }
+        out[i] = in * -1;
+        const double gap = reachLines(l[i] + in * 0.005, in, all) * k;
+        off[i] = std::min((width + WHITE) / 2, std::max(0.0, (width + WHITE - gap) / 2));
+        most = std::max(most, off[i]);
+    }
+    if (most < 0.01) return l;
+    Line q = l;
+    for (size_t i = 0; i < n; i++) wide[i] = std::max(off[i], std::max(off[after(i)], off[before(i)]));
+    for (size_t i = 0; i < n; i++) q[i] = l[i] + out[i] * ((wide[i] + wide[after(i)] + wide[before(i)]) / 3 / k);
+    return q;
+}
+
+namespace {
+// Finds what lies in a box, among many points.
+struct Near {
+    const std::vector<Vec> &all;
+    size_t known = 0;
+    std::map<std::pair<int, int>, std::vector<Vec>> cells;
+    explicit Near(const std::vector<Vec> &all) : all(all) {}
+    static int cell(double v) { return (int)floor(v / 4); }
+    int count(const Box &b, int enough = 1000000)
+    {
+        for (; known < all.size(); known++) cells[{cell(all[known].x), cell(all[known].y)}].push_back(all[known]);
+        int n = 0;
+        for (int i = cell(b.x0); i <= cell(b.x1); i++) for (int j = cell(b.y0); j <= cell(b.y1); j++) {
+            const auto it = cells.find({i, j});
+            if (it != cells.end()) for (auto &p : it->second) if (p.x > b.x0 && p.x < b.x1 && p.y > b.y0 && p.y < b.y1 && ++n >= enough) return n;
+        }
+        return n;
+    }
+};
+bool meet(const Box &a, const Box &b) { return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1; }
+Box around(const Vec &m, double w, double h) { return {m.x - w / 2, m.y - h / 2, m.x + w / 2, m.y + h / 2}; }
+Vec edgeOf(const Box &b, const Vec &p) { return Vec(std::min(b.x1, std::max(b.x0, p.x)), std::min(b.y1, std::max(b.y0, p.y))); }
 }
 
 void Sheet::depthBox(const Vec &m, const std::string &t, bool section)
@@ -237,11 +370,13 @@ void Sheet::plan(View &v)   // and the long section
     o.open(v.id, v.section ? "Boyuna kesit" : "Plan");
     if (!bare) o.rect(v.x, v.y, v.w, v.h, width(0.18));
 
+    std::vector<Item> items;
+    for (auto &i : v.sk.items) if (!overview || i.kind == "wall" || i.kind == "presumed" || i.kind == "text") items.push_back(i); else if (&v == &views[0]) dropped[i.kind] += i.kind == "symbol" ? (long)i.p.size() : 1;
     bool drawn = false;
-    for (auto &i : v.sk.items) drawn |= i.kind == "wall";
+    for (auto &i : items) drawn |= i.kind == "wall";
     std::vector<Line> outline, walls;           // closed lines, and everything that bounds the passage
     for (auto &l : v.walls) outline.push_back(flattened(page(l), true));
-    if (drawn) { std::vector<Line> closed; for (auto &i : v.sk.items) if (i.kind == "wall") { walls.push_back(flattened(page(i.p), i.closed)); if (i.closed) closed.push_back(walls.back()); } if (!closed.empty()) outline = closed; }
+    if (drawn) { std::vector<Line> closed; for (auto &l : v.drawn) closed.push_back(page(l)); for (auto &i : items) if (i.kind == "wall") { walls.push_back(flattened(page(i.p), i.closed)); if (i.closed) closed.push_back(walls.back()); } if (!closed.empty()) outline = closed; }
     else walls = outline;
 
     if (!v.sk.image.empty()) {
@@ -251,47 +386,50 @@ void Sheet::plan(View &v)   // and the long section
         o.close();
     }
     std::vector<Vec> ink;                       // what lettering should not cover
-    const size_t below = o.s.size();           // the ground goes here, once it is known what lies on it
-    o.open(v.id + "-slope", "Eğimli taban");
+    Near lines_(ink);
+    const size_t below = o.s.size();           // the ground and the slope go here, once it is known what lies on them
     // How far it is from p to the wall.
     auto reach = [&](const Vec &p, const Vec &dir) { return reachLines(p, dir, walls); };
-    // Sloping floor, from the shots: arcs across the passage, bulging downhill.
-    bool contours = v.section || c.get("slope") == "none";
-    for (auto &i : v.sk.items) contours |= i.kind == "contour";
-    if (!contours && !walls.empty()) {
-        std::string d;
-        std::vector<Box> signBoxes;
-        for (auto &i : v.sk.items) if (i.kind == "symbol" || i.kind == "climate") for (auto &p : i.p) { const Vec q = on(p); const double z = i.kind == "symbol" && i.size > 0 ? i.size / 2 : 2.4 * u; signBoxes.push_back({q.x - z, q.y - z, q.x + z, q.y + z}); }
-        for (auto &i : v.sk.items) if (i.kind == "boulder") { Box b{1e9, 1e9, -1e9, -1e9}; for (auto &p : i.p) { const Vec q = on(p); b = {std::min(b.x0, q.x), std::min(b.y0, q.y), std::max(b.x1, q.x), std::max(b.y1, q.y)}; } signBoxes.push_back(b); }
-        for (auto &l : v.sc.legs) {
-            const double dz = l.b.z - l.a.z, h = hypot(l.b.x - l.a.x, l.b.y - l.a.y);
-            if (h * k < 5 * u || fabs(dz) < 0.27 * h || fabs(dz) > 2.2 * h) continue;
-            const Vec p = on(v.flat(dz < 0 ? l.a : l.b)), q = on(v.flat(dz < 0 ? l.b : l.a)), dir = (q - p) * (1 / norm(q - p)), side(-dir.y, dir.x);
-            for (double s = 2.5 * u; s < norm(q - p) - 1.5 * u; s += 3.6 * u) {
-                const Vec m = p + dir * s;
-                if (!outline.empty() && !insideLines(m, outline)) continue;
-                const double x = std::min(reach(m, side), 14 * u) * 0.82, y = std::min(reach(m, side * -1), 14 * u) * 0.82;
-                if (x > 1e6 || y > 1e6 || x + y < 2.5 * u) continue;
-                bool free_ = true;
-                for (auto &b : signBoxes) for (int i = 0; i <= 10; i++) { const Vec q = m + side * x - side * ((x + y) * i / 10) + dir * (0.2 * std::min(x + y, 12 * u) * (1 - fabs(i / 5.0 - 1))); free_ &= q.x < b.x0 || q.x > b.x1 || q.y < b.y0 || q.y > b.y1; }
-                if (!free_) continue;
-                const Vec from = m + side * x, to = m - side * y, turn = (from + to) * 0.5 + dir * (0.45 * std::min(x + y, 12 * u));
-                d += "M" + mm(from.x) + " " + mm(from.y) + "Q" + mm(turn.x) + " " + mm(turn.y) + " " + mm(to.x) + " " + mm(to.y);
-                for (int i = 0; i <= 10; i++) { const double t = i / 10.0; ink.push_back(from * ((1 - t) * (1 - t)) + turn * (2 * t * (1 - t)) + to * (t * t)); }
-            }
-        }
-        if (!d.empty()) { o.add("<path d=\"" + d + "\"" + width(0.22) + " stroke-linecap=\"round\"/>"); used.insert("slope"); }
-    }
-    o.close();
 
+    std::vector<Line> grey;                    // the passages of other sheets, as far as this panel goes
+    for (auto &q : v.other) {
+        grey.push_back({});
+        for (auto &p : page(q.p)) if (p.x > v.x + 1 && p.x < v.x + v.w - 1 && p.y > v.y + head && p.y < v.y + v.h - 1 && !(first_ && !bare && meet(corner(), {p.x - 1, p.y - 1, p.x + 1, p.y + 1}))) grey.back().push_back(p); else if (!grey.back().empty()) grey.push_back({});
+        if (q.closed && grey.back().size() == q.p.size()) grey.back().push_back(grey.back()[0]);
+    }
+    if (!grey.empty()) {
+        o.open(v.id + "-neighbours", "Komşu paftadaki galeriler");
+        for (auto &q : grey) if (q.size() > 1) o.add("<path d=\"" + curve(q, false) + "\" fill=\"none\" stroke=\"#a0a0a0\" stroke-width=\"0.18\"/>");
+        o.close();
+        used.insert("neighbour");
+    }
     o.open(v.id + "-walls", drawn ? "Duvar" : "Duvar (LRUD ölçülerinden)", " fill=\"none\" stroke=\"#1a1a1a\" stroke-width=\"0.22\" stroke-linecap=\"round\" stroke-linejoin=\"round\"");
+    const std::string thick = " stroke-width=\"" + mm(wall) + "\"/>";
     if (drawn) used.insert("wall");
-    else for (auto &l : v.walls) { o.add("<path d=\"" + curve(page(l), true) + "\" stroke-width=\"" + mm(style.wall * (bare ? 0.65 : 0.5) * sqrt(u)) + "\"/>"); used.insert("estimate"); }
-    for (auto &i : v.sk.items) {
-        if (i.kind == "stream") { drawStream(o, page(i.p), u, " stroke-width=\"0.25\""); used.insert("stream"); continue; }
+    else if (v.part) for (auto &q : v.own) { o.add("<path d=\"" + curve(page(widened(q.p, q.closed, v.walls, k, wall)), q.closed) + "\"" + thick); used.insert("estimate"); }
+    else for (auto &l : v.walls) { o.add("<path d=\"" + curve(page(widened(l, true, v.walls, k, wall)), true) + "\"" + thick); used.insert("estimate"); }
+    auto trace = [&](const Line &l, bool closed) {   // closed or not: a gap that is too wide is an end
+        for (size_t i = 0; i + !closed < l.size(); i++) {
+            const Vec p = l[i], d = l[(i + 1) % l.size()] - p;
+            const int n = i + 1 == l.size() && norm(d) > 3 * u ? 1 : 1 + (int)(norm(d) / 0.5);
+            for (int j = 0; j < n; j++) ink.push_back(p + d * ((double)j / n));
+        }
+        if (!closed && !l.empty()) ink.push_back(l.back());
+    };
+    if (v.part) { if (!drawn) for (auto &q : v.own) trace(flattened(page(q.p), q.closed), q.closed); for (auto &q : grey) trace(q, false); for (auto &i : items) if (i.kind == "wall") trace(flattened(page(i.p), i.closed), i.closed); }
+    else for (auto &l : walls) trace(l, true);
+    auto water = [&](const Vec &p) { return (outline.empty() || insideLines(p, outline)) && !lines_.count(around(p, 0.5 * u + wall, 0.5 * u + wall), 1); };
+    std::vector<Vec> arrows;
+    for (auto &i : items) {
+        if (i.kind == "stream") {
+            const size_t before = arrows.size();
+            for (double z : {1.0, 0.75, 0.55}) if (arrows.size() == before) drawStream(o, page(i.p), z * u, " stroke-width=\"0.25\"", water, &arrows);
+            if (arrows.size() > before) used.insert("stream"); else dry++;
+            continue;
+        }
         if (i.kind == "boulder") { const Line q = page(i.p); o.add("<path d=\"" + curve(q, true) + "\" stroke-width=\"0.3\"/>"); o.add("<path d=\"" + boulderMarks(q, u) + "\" stroke-width=\"0.15\"/>"); used.insert("ground blocks"); continue; }
-        const std::string thick = (style.wall == 1 ? std::string(bare ? "0.65" : "0.5") : num(style.wall * (bare ? 0.65 : 0.5), 3)) + "\"";
-        const char *look = i.kind == "wall" ? thick.c_str() : i.kind == "rope" ? "0.25\"" : i.kind == "sling" ? "0.3\" stroke=\"#e2001a\"" : i.kind == "presumed" ? "0.5\" stroke-dasharray=\"2 1.2\"" : i.kind == "contour" ? "0.22\"" : i.kind == "ceiling" ? "0.3\" stroke-dasharray=\"0.1 0.8\"" : i.kind == "line" || i.kind == "step" ? "0.22\"" : nullptr;
+        const std::string drawnWall = mm(wall) + "\"", maybe = mm(std::min(0.5, wall)) + "\" stroke-dasharray=\"2 1.2\"";
+        const char *look = i.kind == "wall" ? drawnWall.c_str() : i.kind == "rope" ? "0.25\"" : i.kind == "sling" ? "0.3\" stroke=\"#e2001a\"" : i.kind == "presumed" ? maybe.c_str() : i.kind == "contour" ? "0.22\"" : i.kind == "ceiling" ? "0.3\" stroke-dasharray=\"0.1 0.8\"" : i.kind == "line" || i.kind == "step" ? "0.22\"" : nullptr;
         if (!look) continue;
         o.add("<path d=\"" + curve(page(i.p), i.closed) + "\" stroke-width=\"" + look + "/>");
         if (i.kind == "step") drawSteps(o, page(i.p), i.closed);
@@ -317,92 +455,204 @@ void Sheet::plan(View &v)   // and the long section
         used.insert("survey");
     }
 
-    for (auto &l : walls) for (size_t i = 0; i < l.size(); i++) {   // closed or not: a gap that is too wide is an end
-        const Vec p = l[i], d = l[(i + 1) % l.size()] - p;
-        const int n = i + 1 == l.size() && norm(d) > 3 * u ? 1 : 1 + (int)(norm(d) / 0.8);
-        for (int j = 0; j < n; j++) ink.push_back(p + d * ((double)j / n));
-    }
-    for (auto &i : v.sk.items) if (i.p.size() > 1 && i.kind != "wall" && i.kind != "symbol" && i.kind != "area") {
-        const Line l = flattened(page(i.p), i.closed);
-        for (size_t n = 1; n < l.size(); n++) { const Vec d = l[n] - l[n - 1]; const int parts = 1 + (int)(norm(d) / 0.8); for (int j = 0; j < parts; j++) ink.push_back(l[n - 1] + d * ((double)j / parts)); }
-    }
-    // The free place nearest to p for a box of w x h; its middle, or false.
-    auto room = [&](const Vec &p, double w, double h, std::initializer_list<double> distances, int first, bool outside, Vec &m) {
+    for (auto &i : items) if (i.p.size() > 1 && i.kind != "wall" && i.kind != "symbol" && i.kind != "stream" && (i.kind != "area" || i.name == "lake")) trace(flattened(page(i.p), i.closed), false);
+
+    ink.insert(ink.end(), arrows.begin(), arrows.end());
+
+    auto inPanel = [&](const Box &b) { return b.x0 >= v.x + 1 + (v.section && !bare ? 12 * u : 0) && b.y0 >= v.y + head && b.x1 <= v.x + v.w - 1 && b.y1 <= v.y + v.h - 1; };
+    auto touches = [&](const Box &b) { for (auto &z : taken) if (meet(b, z)) return true; return false; };
+    // The free place nearest to p for a box of w x h; its middle, or false. force: rather on a line than nowhere.
+    auto room = [&](const Vec &p, double w, double h, std::initializer_list<double> distances, int first, bool outside, Vec &m, bool force = false) {
         double best = 1e9;
         for (double f : distances) for (int n = 0; n < 8; n++) {
             const double t = ((n + 1) / 2 * (n & 1 ? 1 : -1) + first) * M_PI / 4;
             const Vec q = p + Vec(cos(t) * (f + w / 2), sin(t) * (f + h / 2));
-            const Box b{q.x - w / 2 - 0.4 * u, q.y - h / 2 - 0.4 * u, q.x + w / 2 + 0.4 * u, q.y + h / 2 + 0.4 * u};
-            if (b.x0 < v.x + 1 + (v.section ? 12 * u : 0) || b.y0 < v.y + head || b.x1 > v.x + v.w - 1 || b.y1 > v.y + v.h - 1) continue;
-            bool hit = false;
-            for (auto &z : taken) hit |= b.x0 < z.x1 && z.x0 < b.x1 && b.y0 < z.y1 && z.y0 < b.y1;
-            if (hit) continue;
-            double score = f / u * 0.5 + n * 0.08;
-            for (auto &z : ink) score += z.x > b.x0 && z.x < b.x1 && z.y > b.y0 && z.y < b.y1 ? 1.5 : 0;
+            const Box b = around(q, w + 0.8 * u, h + 0.8 * u);
+            if (!inPanel(b) || touches(b)) continue;
+            const Box wide = around(q, w + 0.8 * u + wall, h + 0.8 * u + wall);
+            const int lines = lines_.count(wide, force ? 1000000 : 1);
+            if (lines && !force) continue;
+            double score = f / u * 0.5 + n * 0.08 + 1.5 * lines;
             if (outside && !outline.empty() && insideLines(q, outline)) score += 4;
             if (score < best) { best = score; m = q; }
         }
         if (best > 1e8) return false;
-        taken.push_back({m.x - w / 2 - 0.4 * u, m.y - h / 2 - 0.4 * u, m.x + w / 2 + 0.4 * u, m.y + h / 2 + 0.4 * u});
+        taken.push_back(around(m, w + 0.8 * u, h + 0.8 * u));
+        return true;
+    };
+    auto leader = [&](const Vec &from, const Vec &to) {
+        o.line(from.x, from.y, to.x, to.y, " stroke=\"#1a1a1a\" stroke-width=\"0.13\"");
+        const int n = 1 + (int)(norm(to - from) / 0.5);
+        for (int i = 0; i <= n; i++) ink.push_back(from + (to - from) * ((double)i / n));
+    };
+    auto freeWay = [&](const Vec &from, const Vec &to) {   // a leader does not run through a sign or a text
+        for (int i = 0, n = 2 + (int)(norm(to - from) / (0.5 * u)); i <= n; i++) { const Vec q = from + (to - from) * ((double)i / n); for (auto &z : taken) if (!(from.x > z.x0 && from.x < z.x1 && from.y > z.y0 && from.y < z.y1) && q.x > z.x0 && q.x < z.x1 && q.y > z.y0 && q.y < z.y1) return false; }
         return true;
     };
 
-    o.open(v.id + "-symbols", "Semboller");
-    for (auto &i : v.sk.items) {
-        if (i.kind == "boulder") { Vec m; for (auto &q : i.p) m = m + on(q) * (1.0 / i.p.size()); taken.push_back({m.x - 1.2 * u, m.y - 1.2 * u, m.x + 1.2 * u, m.y + 1.2 * u}); }
-        if (i.kind == "symbol") for (auto &q : i.p) {
-            Vec p = on(q);
-            double z = i.size > 0 ? i.size : (i.big ? 4.8 : 3.6) * u;
-            if (i.loose) {   // at the station, or as near as it finds room inside the passage; smaller where that is narrow
-                std::vector<Line> inside;
-                for (auto &l : v.walls) inside.push_back(flattened(page(l), true));
-                double best = 1e18;
-                const double full = z;
-                Vec at = p;
-                for (double part : {1.0, 0.75, 0.55}) for (double f = 0; f <= 4.5 * u; f += 0.75 * u) for (int n = 0; n < (f > 0 ? 12 : 1); n++) {
-                    const double size = full * part, h = size / 2 + 0.25 * u;
-                    const Vec m = p + Vec(f * cos(n * M_PI / 6), f * sin(n * M_PI / 6));
-                    double score = f / u + 9 * (1 - part);
-                    for (auto &t : taken) if (m.x - h < t.x1 && t.x0 < m.x + h && m.y - h < t.y1 && t.y0 < m.y + h) score += 100;
-                    for (auto &t : ink) if (t.x > m.x - h && t.x < m.x + h && t.y > m.y - h && t.y < m.y + h) score += 2.5;
-                    if (!inside.empty() && !insideLines(m, inside)) score += 30;
-                    if (score < best) { best = score; at = m; z = size; }
-                }
-                p = at;
+    if (!v.seams.empty()) {                    // where another sheet goes on
+        o.open(v.id + "-seams", "Pafta sınırları");
+        for (auto &s : v.seams) {
+            const Vec p = on(s.p), dir(s.dir.x, -s.dir.y), side(-dir.y, dir.x);
+            double a = reach(p, side), b = reach(p, side * -1);
+            const double most = (v.section ? 20 : 45) * u;      // no wall within reach: it is open on that side
+            a = (a > most ? 3 * u : a) + 2 * u; b = (b > most ? 3 * u : b) + 2 * u;
+            const Vec from = p + side * a, to = p - side * b;
+            o.line(from.x, from.y, to.x, to.y, " stroke=\"#1a1a1a\" stroke-width=\"0.25\" stroke-dasharray=\"" + mm(1.6 * u) + " " + mm(0.8 * u) + "\"");
+            const int n = 1 + (int)(norm(to - from) / 0.5);
+            for (int i = 0; i <= n; i++) ink.push_back(from + (to - from) * ((double)i / n));
+            used.insert("seam");
+            if (!s.next) continue;
+            const std::string t = "Detay " + str(s.next);
+            Vec m;
+            if (room(from + dir * u, textWidth(t, 2.4 * u), 2.4 * u, {0.6 * u, 2 * u, 4 * u, 8 * u}, (int)lround(atan2(dir.y + side.y, dir.x + side.x) / (M_PI / 4)), true, m)) o.write(m.x, m.y + 0.85 * u, 2.4 * u, t, " text-anchor=\"middle\" font-style=\"italic\"");
+        }
+        o.close();
+    }
+    if (!v.section && !cuts.empty()) { cuts.marks(o, v, on, u, drawn ? walls : std::vector<Line>(), ink, taken); used.insert("cut"); }
+
+    if (!v.frames.empty()) {
+        o.open("detail-frames", "Detay paftalarının yerleri");
+        std::vector<Line> edges;
+        for (auto &f : v.frames) {
+            const Vec p = on(Vec(f.lo.x, f.hi.y)), q = on(Vec(f.hi.x, f.lo.y));
+            o.rect(p.x, p.y, q.x - p.x, q.y - p.y, " fill=\"none\" stroke=\"#1a1a1a\" stroke-width=\"0.15\" stroke-dasharray=\"3 1.5\"");
+            edges.push_back({p, {q.x, p.y}, q, {p.x, q.y}, p});
+        }
+        for (auto &l : edges) trace(l, false);
+        for (auto &f : v.frames) {
+            const Vec p = on(Vec(f.lo.x, f.hi.y)), q = on(Vec(f.hi.x, f.lo.y));
+            const std::string t = str(f.number);
+            const double z = 4.2 * u, w = textWidth(t, z) + 0.8 * u, h = 0.8 * z + 0.4 * u;
+            // In a corner of its frame, or somewhere along the edge; outside it if the frame is too low for that.
+            Vec best;
+            double least = 1e18;
+            for (int all = 0; all < 8; all++) for (int i = 0; i <= 24; i++) {
+                const int side = all % 4;
+                const double off = all < 4 ? u : -u - (side < 2 ? h : w), dx = side < 2 ? u : off, dy = side < 2 ? off : u;
+                const double t_ = (i % 2 ? 1 - (i / 2) / 24.0 : (i / 2) / 24.0), x = p.x + w / 2 + dx + (q.x - p.x - w - 2 * dx) * (side < 2 ? t_ : side == 2 ? 0 : 1), y = p.y + h / 2 + dy + (q.y - p.y - h - 2 * dy) * (side > 1 ? t_ : side ? 1 : 0);
+                const Box b = around(Vec(x, y), w, h);
+                const double score = i + 0.1 * side + (all < 4 ? 0 : 8) + (inPanel(b) ? 0 : 1000) + (touches(b) ? 1000 : 0) + 10 * lines_.count(b, 50);
+                if (score < least) { least = score; best = Vec(x, y); }
             }
-            signs.place(o, i.name, p.x, p.y, z, i.turn);
-            used.insert("symbol " + i.name);
-            taken.push_back({p.x - z / 2, p.y - z / 2, p.x + z / 2, p.y + z / 2});
+            taken.push_back(around(best, w, h));
+            o.write(best.x, best.y + 0.36 * z, z, t, " text-anchor=\"middle\" font-weight=\"bold\"");
         }
-        if (i.kind == "climate") {
-            const Vec p = on(i.p[0]);
-            const double q = 2.8 * u;
-            o.add("<circle cx=\"" + mm(p.x) + "\" cy=\"" + mm(p.y) + "\" r=\"" + mm(q) + "\" fill=\"#ffffff\" stroke=\"#1a1a1a\" stroke-width=\"0.25\"/>");
-            o.line(p.x - q, p.y, p.x + q, p.y, " stroke=\"#1a1a1a\" stroke-width=\"0.2\"");
-            o.write(p.x, p.y - 0.4 * u, 1.9 * u, plain(i.size), " text-anchor=\"middle\"");
-            o.write(p.x, p.y + 1.9 * u, 1.9 * u, plain(i.turn), " text-anchor=\"middle\"");
-            used.insert("climate");
-            taken.push_back({p.x - q, p.y - q, p.x + q, p.y + q});
+        o.close();
+        used.insert("frame");
+    }
+    // Signs: where they are if there is room, a little smaller or beside that place if not, and at last outside with a line to it.
+    struct Sign { const Item *i; Vec p, at; double z, least; bool placed; };
+    std::vector<Sign> list;
+    for (auto &i : items) {
+        if (i.kind == "boulder") { Vec m; for (auto &q : i.p) m = m + on(q) * (1.0 / i.p.size()); taken.push_back(around(m, 2.4 * u, 2.4 * u)); }
+        if (i.kind == "climate") { const Vec p = on(i.p[0]); list.push_back({&i, p, p, 5.6 * u, 5.6 * u, false}); }
+        if (i.kind == "symbol") for (auto &q : i.p) {
+            const Vec p = on(q);
+            const double z = i.size > 0 ? i.size : (i.big ? 4.8 : SIGN) * u;
+            bool twice = false;                // equal ones that would crowd each other are one
+            for (auto &s : list) if (s.i->kind == "symbol" && s.i->name == i.name && norm(s.p - p) < 1.7 * std::max(z, s.z)) {
+                twice = true;
+                if ((s.i->loose && !i.loose) || (s.i->loose == i.loose && i.big && !s.i->big)) { s.i = &i; s.p = s.at = p; }
+                s.z = std::max(s.z, z); s.least = i.size > 0 ? s.z : std::min(s.z, 2.0);
+                break;
+            }
+            if (!twice) list.push_back({&i, p, p, z, i.size > 0 ? z : std::min(z, 2.0), false});
         }
+    }
+    o.open(v.id + "-symbols", "Semboller");
+    auto put = [&](Sign &s) {
+        const Vec p = s.at;
+        s.placed = true;
+        taken.push_back(around(p, s.z, s.z));
+        if (s.i->kind == "symbol") { signs.place(o, s.i->name, p.x, p.y, s.z, s.i->turn); used.insert("symbol " + s.i->name); return; }
+        const double q = 2.8 * u;
+        o.add("<circle cx=\"" + mm(p.x) + "\" cy=\"" + mm(p.y) + "\" r=\"" + mm(q) + "\" fill=\"#ffffff\" stroke=\"#1a1a1a\" stroke-width=\"0.25\"/>");
+        o.line(p.x - q, p.y, p.x + q, p.y, " stroke=\"#1a1a1a\" stroke-width=\"0.2\"");
+        o.write(p.x, p.y - 0.4 * u, 1.9 * u, plain(s.i->size), " text-anchor=\"middle\"");
+        o.write(p.x, p.y + 1.9 * u, 1.9 * u, plain(s.i->turn), " text-anchor=\"middle\"");
+        used.insert("climate");
+    };
+    auto clear = [&](const Vec &m, double z) { const Box b = around(m, z + 0.3 * u + wall, z + 0.3 * u + wall); return inPanel(b) && !touches(b) && !lines_.count(b, 1); };
+    for (bool loose : {false, true}) for (auto &s : list) {   // those with a place of their own first
+        if (s.placed || s.i->loose != loose) continue;
+        const bool in = loose || outline.empty() || insideLines(s.p, outline);
+        double best = 1e18, z = s.z;
+        for (double part : {1.0, 0.85, 0.7, 0.55}) {
+            const double size = std::max(s.least, s.z * part);
+            for (double f = 0; f <= std::max((loose ? 6 : 3) * u, 0.9 * s.z); f += 0.5 * u) for (int n = 0; n < (f > 0 ? 16 : 1); n++) {
+                const Vec m = s.p + Vec(f * cos(n * M_PI / 8), f * sin(n * M_PI / 8));
+                const double score = f / u + 9 * (1 - size / s.z);
+                if (score >= best || (in && !outline.empty() && !insideLines(m, outline)) || !clear(m, size)) continue;
+                best = score; s.at = m; z = size;
+            }
+            if (size == s.least) break;
+        }
+        if (best < 1e17) { s.z = z; put(s); }
     }
     o.close();
 
-    if (!v.section && !cuts.empty()) { cuts.marks(o, v, on, u, drawn ? walls : std::vector<Line>(), ink, taken); used.insert("cut"); }
-
     o.open(v.id + "-texts", "Yazılar", bare ? " text-anchor=\"middle\"" : " text-anchor=\"middle\" font-weight=\"bold\"");
-    for (auto &i : v.sk.items) if (i.kind == "text") {
-        const Vec p = on(i.p[0]);
-        const double w = textWidth(i.words, 2.8 * u);
-        o.write(p.x, p.y, 2.8 * u, i.words);
-        taken.push_back({p.x - w / 2, p.y - 2.4 * u, p.x + w / 2, p.y + 0.8 * u});
+    for (auto &i : items) if (i.kind == "text") {
+        const double w = textWidth(i.words, 2.8 * u), h = 3.2 * u;
+        const bool tied = i.station(0) > 0;
+        const Vec home = tied ? on(i.from) : on(i.p[0]);
+        Vec want = on(i.p[0]) - Vec(0, 0.8 * u);   // the middle of the text
+        const Vec there = edgeOf(around(want, w, h), home) - home;
+        if (tied && norm(there) > 14 * u) want = want - there * (1 - 14 * u / norm(there));   // not half a page away because the scale is larger
+        double best = 1e18;
+        Vec m = want;
+        for (double f = 0; f <= 50 * u && f / u < best; f += (f < 8 * u ? 1 : 2) * u) for (int n = 0; n < (f > 0 ? 24 : 1); n++) {
+            const Vec q = want + Vec(f * cos(n * M_PI / 12), f * sin(n * M_PI / 12));
+            const Box b = around(q, w + 0.8 * u, h + 0.6 * u);
+            const double far_ = norm(edgeOf(b, home) - home) / u;
+            double score = f / u + 0.6 * std::max(0.0, far_ - 6);
+            if (score >= best || !inPanel(b) || touches(b) || lines_.count(b, 1)) continue;
+            if (!outline.empty() && insideLines(q, outline)) score += 3;
+            if (far_ > 6 && !freeWay(home, edgeOf(b, home))) score += 6;
+            if (score < best) { best = score; m = q; }
+        }
+        crowded += best > 1e17;
+        const Box b = around(m, w, h);
+        const Vec e = edgeOf(b, home), d = home - e;
+        if (best < 1e17 && norm(d) > 9 * u && freeWay(home, e)) leader(e + d * (0.6 * u / norm(d)), home);
+        o.write(m.x, m.y + 0.8 * u, 2.8 * u, i.words);
+        taken.push_back(b);
     }
+    o.close();
+
+    o.open(v.id + "-symbols-beside", "Semboller (galerinin yanında)");
+    for (auto &s : list) if (!s.placed) {
+        const double z = std::max(s.least, std::min(s.z, 2.8 * u));
+        double best = 1e18;
+        for (double f = 2 * u; f <= 26 * u && f / u < best; f += u) for (int n = 0; n < 24; n++) {
+            const Vec d(cos(n * M_PI / 12), sin(n * M_PI / 12)), m = s.p + d * f;
+            double score = f / u;
+            if (score >= best || !clear(m, z) || (!outline.empty() && insideLines(m, outline))) continue;
+            const Vec e = m - d * (0.6 * z);
+            if (!freeWay(s.p, e)) continue;
+            int crossed = 0;
+            for (double a = 0; ;) { const double t = reach(s.p + d * a, d); a += t + 0.05; if (t > 1e8 || a > f) break; crossed++; }
+            score += 5 * std::max(0, crossed - 1) + (n % 3 ? 0.2 : 0);
+            if (score < best) { best = score; s.at = m; }
+        }
+        if (best > 1e17) { homeless++; continue; }
+        const Vec d = (s.at - s.p) * (1 / norm(s.at - s.p));
+        s.z = z;
+        leader(s.p, s.at - d * (0.6 * z));
+        o.add("<circle cx=\"" + mm(s.p.x) + "\" cy=\"" + mm(s.p.y) + "\" r=\"0.25\"/>");
+        put(s);
+    }
+    o.close();
+
+    o.open(v.id + "-names", "Giriş ve inişler", bare ? " text-anchor=\"middle\"" : " text-anchor=\"middle\" font-weight=\"bold\"");
     if (bare && v.section) for (auto &l : v.sc.legs) {   // pitches
         const double drop = fabs(l.b.z - l.a.z), run = hypot(l.b.x - l.a.x, l.b.y - l.a.y);
         if (drop < 5 || run > 0.27 * drop || drop * k < 8 * u) continue;
         const Vec p = (on(v.flat(l.a)) + on(v.flat(l.b))) * 0.5;
         const std::string t = "M " + num(drop, 0);
         Vec m;
-        if (room(p, textWidth(t, 3 * u), 3 * u, {0.8 * u, 3.0 * u, 6.0 * u}, 0, false, m)) { o.write(m.x, m.y + 1.1 * u, 3 * u, t); used.insert("pitch"); }
+        if (room(p, textWidth(t, 3 * u), 3 * u, {0.8 * u, 3.0 * u, 6.0 * u, 9.0 * u}, 0, false, m)) { o.write(m.x, m.y + 1.1 * u, 3 * u, t); used.insert("pitch"); }
     }
     bool marked = false;                       // the entrance already shows its height
     if (entrance && v.sc.at.count(zero)) {
@@ -411,13 +661,12 @@ void Sheet::plan(View &v)   // and the long section
         for (auto &l : v.sc.legs) if (l.from == zero || l.to == zero) away = away + p - on(v.flat(l.from == zero ? l.b : l.a));
         const int first = norm(away) > 0.01 ? (int)lround(atan2(away.y, away.x) / (M_PI / 4)) : 4;
         const double w = textWidth("GİRİŞ", 3 * u) * 1.1;
-        if (room(p, w, (bare ? 6.8 : 3) * u, {2.0 * u, 5.0 * u, 9.0 * u, 14.0 * u}, first, true, m)) {
+        if (room(p, w, (bare ? 6.8 : 3) * u, {2.0 * u, 5.0 * u, 9.0 * u, 14.0 * u}, first, true, m) || room(p, w, (bare ? 6.8 : 3) * u, {2.0 * u, 5.0 * u, 9.0 * u, 14.0 * u}, first, true, m, true)) {
             o.write(m.x, m.y + (bare ? -0.6 : 1) * u, 3 * u, "GİRİŞ");
             if (bare) { o.write(m.x, m.y + 3 * u, 3 * u, "±0 m"); marked = true; }
         }
     }
     o.close();
-
     // Heights: the ends of the cave first, then as many as there is room for.
     std::map<long, int> ways;
     for (auto &l : v.sc.legs) { ways[l.from]++; ways[l.to]++; }
@@ -435,7 +684,7 @@ void Sheet::plan(View &v)   // and the long section
         if (!spaced(p, (e.first < 3 ? 6 : e.first < 5 ? 14 : 30) * (bare ? 1.5 : 1) * u)) continue;
         const std::string t = depthText(up[e.second] - zeroUp, v.section);
         Vec m;
-        if (!room(p, textWidth(t, depthSize(v.section)) + 1.6 * u, 3.2 * u, {0.8 * u, 3.0 * u, 6.0 * u}, v.section ? 2 : 0, false, m)) continue;
+        if (!room(p, textWidth(t, depthSize(v.section)) + 1.6 * u, 3.2 * u, {0.8 * u, 3.0 * u, 6.0 * u, 8.5 * u}, v.section ? 2 : 0, false, m)) continue;
         done.push_back(p);
         depthBox(m, t, v.section);
         used.insert("depth");
@@ -450,7 +699,7 @@ void Sheet::plan(View &v)   // and the long section
             if (!spaced(p, (bare ? 24 : 16) * u)) continue;
             const std::string t = num(l.dim[2] + l.dim[3], 1);
             Vec m;
-            if (!room(p, std::max(3.2 * u, textWidth(t, 1.9 * u)), 3.8 * u, {0.6 * u, 2.5 * u, 5.0 * u}, 4, false, m)) continue;
+            if (!room(p, std::max(3.2 * u, textWidth(t, 1.9 * u)), 3.8 * u, {0.6 * u, 2.5 * u, 5.0 * u, 7.0 * u}, 4, false, m)) continue;
             done.push_back(p);
             o.add("<path d=\"M" + mm(m.x - 1.5 * u) + " " + mm(m.y - 0.3 * u) + "L" + mm(m.x) + " " + mm(m.y - 1.7 * u) + "L" + mm(m.x + 1.5 * u) + " " + mm(m.y - 0.3 * u) + "\"" + width(0.28) + "/>");
             o.write(m.x, m.y + 1.6 * u, 1.9 * u, t, " text-anchor=\"middle\"");
@@ -474,13 +723,45 @@ void Sheet::plan(View &v)   // and the long section
         o.write(x, yh - 1.6 * u, 2.1 * u, "m", " text-anchor=\"middle\"");
         o.close();
     }
-    // Now the ground, under everything else.
-    std::vector<Line> boxes;
-    for (auto &z : taken) boxes.push_back({{z.x0, z.y0}, {z.x1, z.y0}, {z.x1, z.y1}, {z.x0, z.y1}});
-    std::string rest = o.s.substr(below);
+    // Sloping floor, from the shots: arcs across the passage, bulging downhill, where nothing else is.
+    const std::string rest = o.s.substr(below);
     o.s.resize(below);
-    o.open(v.id + "-ground", "Taban");
-    ground(v, on, outline, boxes);
+    if (!overview) {
+        std::vector<Line> boxes;
+        for (auto &z : taken) boxes.push_back({{z.x0, z.y0}, {z.x1, z.y0}, {z.x1, z.y1}, {z.x0, z.y1}});
+        o.open(v.id + "-ground", "Taban");
+        ground(v, on, outline, boxes);
+        o.close();
+    }
+    bool contours = v.section || overview || c.get("slope") == "none";
+    for (auto &i : items) contours |= i.kind == "contour";
+    o.open(v.id + "-slope", "Eğimli taban");
+    if (!contours && !walls.empty()) {
+        std::string d;
+        std::vector<Line> wet;
+        std::vector<Vec> arcs;
+        for (auto &i : items) if (i.kind == "water" || i.kind == "block" || (i.kind == "area" && i.name == "lake")) wet.push_back(flattened(page(i.p), true));
+        for (auto &i : items) if (i.kind == "boulder") { Box b{1e9, 1e9, -1e9, -1e9}; for (auto &p : i.p) { const Vec q = on(p); b = {std::min(b.x0, q.x), std::min(b.y0, q.y), std::max(b.x1, q.x), std::max(b.y1, q.y)}; } taken.push_back(b); }
+        for (auto &l : v.sc.legs) {
+            const double dz = l.b.z - l.a.z, h = hypot(l.b.x - l.a.x, l.b.y - l.a.y);
+            if (h * k < 5 * u || fabs(dz) < 0.27 * h || fabs(dz) > 2.2 * h) continue;
+            ink.insert(ink.end(), arcs.begin(), arcs.end());   // those of one shot may be close to each other, not to those of another
+            arcs.clear();
+            const Vec p = on(v.flat(dz < 0 ? l.a : l.b)), q = on(v.flat(dz < 0 ? l.b : l.a)), dir = (q - p) * (1 / norm(q - p)), side(-dir.y, dir.x);
+            for (double s = 2.5 * u; s < norm(q - p) - 1.5 * u; s += 3.6 * u) {
+                const Vec m = p + dir * s;
+                if (!outline.empty() && !insideLines(m, outline)) continue;
+                const double x = std::min(reach(m, side), 14 * u) * 0.82, y = std::min(reach(m, side * -1), 14 * u) * 0.82;
+                if (x > 1e6 || y > 1e6 || x + y < 2.5 * u) continue;
+                const Vec from = m + side * x, to = m - side * y, turn = (from + to) * 0.5 + dir * (0.45 * std::min(x + y, 12 * u));
+                bool free_ = true;
+                for (int i = 0; i <= 16 && free_; i++) { const double t = i / 16.0; const Vec q = from * ((1 - t) * (1 - t)) + turn * (2 * t * (1 - t)) + to * (t * t); free_ = !touches({q.x, q.y, q.x, q.y}) && !lines_.count(around(q, 0.7 * u, 0.7 * u), 1); for (auto &l : wet) free_ &= !insideLines(q, {l}); }
+                if (free_) for (int i = 0; i <= 40; i++) { const double t = i / 40.0; arcs.push_back(from * ((1 - t) * (1 - t)) + turn * (2 * t * (1 - t)) + to * (t * t)); }
+                if (free_) d += "M" + mm(from.x) + " " + mm(from.y) + "Q" + mm(turn.x) + " " + mm(turn.y) + " " + mm(to.x) + " " + mm(to.y);
+            }
+        }
+        if (!d.empty()) { o.add("<path d=\"" + d + "\"" + width(0.22) + " stroke-linecap=\"round\"/>"); used.insert("slope"); }
+    }
     o.close();
     o.s += rest;
     if (bare) { o.close(); return; }
@@ -578,6 +859,9 @@ void Sheet::legend(double x, double y, double w, double h)
     all.push_back({"wall", "Mağara duvarı"});
     all.push_back({"estimate", used.count("wall") ? "Kesitte duvar (LRUD ölçülerinden tahmin)" : "Mağara duvarı (LRUD ölçülerinden tahmin)"});
     all.push_back({"presumed", "Tahmini duvar"});
+    all.push_back({"neighbour", "Komşu paftadaki galeri"});
+    all.push_back({"seam", "Pafta sınırı (galeri komşu detayda sürer)"});
+    all.push_back({"frame", "Detay paftasının yeri ve numarası" + (plan_ && plan_->detail ? " (1:" + ::plain(plan_->detail) + ")" : std::string())});
     all.push_back({"survey", "Ölçüm hattı ve istasyonlar"});
     std::vector<Entry> list;
     const bool full = c.get("legend") == "full";
@@ -586,7 +870,7 @@ void Sheet::legend(double x, double y, double w, double h)
         static const char *const same[][2] = {{"symbol boulders", "ground blocks"}, {"symbol gravel", "ground gravel"}, {"symbol clay", "ground clay"}, {"symbol water", "ground lake"}, {"symbol guano", "ground guano"}, {"symbol soil", "ground soil"}, {"symbol flowstone", "ground flowstone"}, {"contour", "slope"}};
         bool twice = false;   // the same thing as a single sign and as an area: one line is enough
         for (auto &p : same) twice |= e.key == p[0] && shown(p[1]);
-        if (full && (e.key == "wall" || e.key == "estimate" || !e.key.compare(0, 4, "cut ")) && !used.count(e.key)) continue;
+        if (full && (e.key == "wall" || e.key == "estimate" || e.key == "neighbour" || e.key == "seam" || e.key == "frame" || !e.key.compare(0, 4, "cut ")) && !used.count(e.key)) continue;
         if (shown(e.key) && !twice) list.push_back(e);
     }
 
@@ -621,8 +905,11 @@ void Sheet::legend(double x, double y, double w, double h)
         else if (e == "depth") { if (!bare) o.rect(cx - 3.2 * z, cy - 1.7 * z, 6.4 * z, 3.4 * z, thin); o.write(cx, cy + 0.8 * z, (bare ? 2.6 : 2.2) * z, "-5.5", " text-anchor=\"middle\""); }
         else if (e == "cut") { path("M-4.4 .8H-1.6M1.6 .8H4.4", std::string(INK) + "0.4\""); const std::string t = cuts.byStation && !cuts.empty() ? cuts.all[0].name : "A"; const double q = std::min(2.2, 4.2 / textWidth(t + "'", 1)) * z; o.write(cx - 3 * z, cy - 0.2 * z, q, t, bare ? " text-anchor=\"middle\"" : " text-anchor=\"middle\" font-weight=\"bold\""); o.write(cx + 3 * z, cy - 0.2 * z, q, t + "'", bare ? " text-anchor=\"middle\"" : " text-anchor=\"middle\" font-weight=\"bold\""); }
         else if (e == "cut drawn" || e == "cut estimate") path("M-3.4 .4C-3.4 -1.8 -1 -2.6 1 -2.2S3.6 -.4 3.4 1S1 2.4 -.6 2.2S-3.4 1.8 -3.4 .4Z", std::string(INK) + (e == "cut drawn" ? "0.45\"" : cuts.count(true) ? "0.3\" stroke-dasharray=\"1.2 0.8\"" : "0.45\""));
-        else if (e == "wall" || e == "estimate") path("M-4.4 1.2C-2 -2.4 1 2.4 4.4 -1.2", std::string(INK) + "0.5\"");
+        else if (e == "wall" || e == "estimate") path("M-4.4 1.2C-2 -2.4 1 2.4 4.4 -1.2", std::string(INK) + mm(std::min(0.5, std::max(0.25, wall))) + "\"");
         else if (e == "presumed") path("M-4.4 1.2C-2 -2.4 1 2.4 4.4 -1.2", std::string(INK) + "0.5\" stroke-dasharray=\"2 1.2\"");
+        else if (e == "neighbour") path("M-4.4 1.2C-2 -2.4 1 2.4 4.4 -1.2", " fill=\"none\" stroke=\"#a0a0a0\" stroke-width=\"0.18\"");
+        else if (e == "seam") path("M0 -2.8V2.8", std::string(INK) + "0.25\" stroke-dasharray=\"1.4 .7\"");
+        else if (e == "frame") { path("M-3.8 -2.6H3.8V2.6H-3.8Z", std::string(INK) + "0.15\" stroke-dasharray=\"1.5 .8\""); o.write(cx, cy + 0.9 * z, 2.6 * z, "1", " text-anchor=\"middle\" font-weight=\"bold\""); }
         else if (e == "survey") { path("M-4.4 0H4.4", std::string(INK) + "0.12\" stroke-dasharray=\"1.4 0.6\""); path("M-.5 0a.5 .5 0 1 0 1 0a.5 .5 0 1 0 -1 0", ""); }
         if (!bare) o.rect(ex, ey, bw, bh, thin);
         const std::string label = say(style.rename, list[i].label);
@@ -769,6 +1056,7 @@ void Sheet::plainColumn(double x, double y, double w, double h)
             std::string what = views.size() > 1 ? "PLAN VE KESİT" : views[0].section ? "KESİT" : "PLAN", place;
             for (auto &p : {a.get("koy"), a.get("ilce"), upper(a.get("il"))}) if (!p.empty()) place += (place.empty() ? "" : ", ") + p;
             groups[0].push_back(upper(a.get("ad").empty() ? text(c.branch->title) : a.get("ad")) + " (" + what + ")");
+            if (plan_ && !plan_->title.empty()) groups[0].push_back(plan_->title);
             if (!place.empty()) groups[0].push_back(place);
             groups[1].push_back("Uzunluk: " + facts.length);
             groups[1].push_back("Derinlik: " + facts.low + (facts.high == "0 m" ? "" : ", " + facts.high));
@@ -836,13 +1124,88 @@ void Sheet::plainColumn(double x, double y, double w, double h)
             at += 23 * u;
         }
     }
+    if (keyRoom()) { keyMap(x, at, w, keyRoom() - 3 * u); at += keyRoom(); }
     if (shows("legend")) legend(x, at, w, y + h - at);
 }
 
-int drawSheet(Command &c, const Result &r, int comp, std::vector<View> &views, const Antet &a, const Style &style, double scale, double pw, double ph, std::string &svg)
+// On a detail sheet: the course of the whole cave, with this part in bold and the numbers of the others.
+void Sheet::keyMap(double x, double y, double w, double h)
+{
+    Vec lo(1e18, 1e18), hi(-1e18, -1e18);
+    for (auto &q : plan_->key) for (auto &p : {q.a, q.b}) { lo = Vec(std::min(lo.x, p.x), std::min(lo.y, p.y)); hi = Vec(std::max(hi.x, p.x), std::max(hi.y, p.y)); }
+    const double edge = 2.5 * u, s = std::min((w - 2 * edge) / std::max(1.0, hi.x - lo.x), (h - 2 * edge) / std::max(1.0, hi.y - lo.y));
+    const Vec mid = (lo + hi) * 0.5;
+    auto on = [&](const Vec &p) { return Vec(x + (bare ? edge + (hi.x - lo.x) * s / 2 : w / 2) + (p.x - mid.x) * s, y + h / 2 - (p.y - mid.y) * s); };
+    o.open("key-map", "Yer haritası");
+    if (!bare) o.rect(x, y, w, h, width(0.35));
+    std::string d[2];
+    std::map<int, std::vector<Vec>> middle;
+    std::vector<Vec> ink;
+    for (auto &q : plan_->key) {
+        const Vec a = on(q.a), b = on(q.b);
+        d[q.part == plan_->number] += "M" + mm(a.x) + " " + mm(a.y) + "L" + mm(b.x) + " " + mm(b.y);
+        if (q.part) middle[q.part].push_back((a + b) * 0.5);
+        for (int i = 0, n = 1 + (int)(norm(b - a) / 0.5); i <= n; i++) ink.push_back(a + (b - a) * ((double)i / n));
+    }
+    o.add("<path d=\"" + d[0] + "\" fill=\"none\" stroke=\"#808080\" stroke-width=\"0.25\" stroke-linecap=\"round\"/>");
+    o.add("<path d=\"" + d[1] + "\" fill=\"none\" stroke=\"#1a1a1a\" stroke-width=\"0.9\" stroke-linecap=\"round\"/>");
+    Near lines_(ink);
+    std::vector<Box> taken;
+    for (auto &m : middle) {
+        const std::string t = str(m.first);
+        const double z = (m.first == plan_->number ? 3 : 2.4) * u, tw = textWidth(t, z), th = 0.8 * z;
+        double best = 1e18;
+        Vec at;
+        for (size_t i = 0; i < m.second.size(); i++) for (int n = 0; n < 8; n++) {
+            const Vec q = m.second[i] + Vec(cos(n * M_PI / 4) * (tw / 2 + 1.2 * u), sin(n * M_PI / 4) * (th / 2 + 1.2 * u));
+            const Box b = around(q, tw + 0.4 * u, th + 0.4 * u);
+            double score = 0.02 * fabs((double)i - m.second.size() / 2.0) + 3 * lines_.count(b, 20) + 0.01 * n;
+            for (auto &z_ : taken) score += meet(b, z_) ? 50 : 0;
+            if (b.x0 < x || b.x1 > x + w || b.y0 < y || b.y1 > y + h) score += 100;
+            if (score < best) { best = score; at = q; }
+        }
+        taken.push_back(around(at, tw + 0.4 * u, th + 0.4 * u));
+        o.write(at.x, at.y + 0.36 * z, z, t, m.first == plan_->number ? " text-anchor=\"middle\" font-weight=\"bold\"" : " text-anchor=\"middle\"");
+    }
+    o.close();
+}
+
+// Extent of the views with the measured sides, also with --no-walls.
+static void stretchViews(std::vector<View> &views)
+{
+    for (auto &v : views) for (auto &l : v.sc.cuts) for (auto &q : {l.left, l.right, l.up, l.down}) {
+        const Vec p = v.flat(q);
+        v.lo = Vec(std::min(v.lo.x, p.x), std::min(v.lo.y, p.y)); v.hi = Vec(std::max(v.hi.x, p.x), std::max(v.hi.y, p.y));
+    }
+}
+
+static const double framedPages[][2] = {{297, 210}, {420, 297}, {594, 420}, {841, 594}, {1189, 841}};
+static const double plainPages[][2] = {{210, 297}, {297, 210}, {297, 420}, {420, 297}, {420, 594}, {594, 420}, {594, 841}, {841, 594}, {841, 1189}, {1189, 841}};
+
+bool detailPaper(Command &c, const Result &r, std::vector<View> &views, const Antet &a, const Style &style, CrossCuts &cuts, double scale, int most, bool shrink, double &pw, double &ph)
+{
+    Sheet s(c, r, views, a, style);
+    s.cuts = cuts;
+    s.cuts.shrink = shrink;
+    SheetPlan key;
+    key.key.resize(1);
+    s.plan_ = &key;
+    if (pw) { s.setPage(pw, ph); return s.layout(scale); }
+    for (int i = 0; i < (s.bare ? 2 : 1) * (2 + most); i++) {
+        const double *p = s.bare ? plainPages[i] : framedPages[i];
+        s.setPage(p[0], p[1]);
+        if (s.layout(scale)) { pw = p[0]; ph = p[1]; return true; }
+    }
+    return false;
+}
+
+int drawSheet(Command &c, const Result &r, int comp, std::vector<View> &views, const Antet &a, const Style &style, double scale, double pw, double ph, std::string &svg, SheetPlan *plan)
 {
     if (c.has("legend") && c.get("legend") != "used" && c.get("legend") != "full") return c.fail("--legend is used or full", USAGE_ERROR);
+    const std::string wanted_ = c.get("overview", "auto");
+    if (wanted_ != "auto" && wanted_ != "on" && wanted_ != "off") return c.fail("--overview is auto, on or off", USAGE_ERROR);
     Sheet s(c, r, views, a, style);
+    s.plan_ = plan;
     if (views.size() == 2 && views[0].section) std::swap(views[0], views[1]);
     s.zero = highestStation(r, comp);
     for (auto &t : r.stations) if (t.component == comp) s.up[t.id] = t.u;
@@ -855,18 +1218,16 @@ int drawSheet(Command &c, const Result &r, int comp, std::vector<View> &views, c
     else c.out.diags.push_back({"info", "", "The entrance station is not known (giris in --antet, or --zero), so depths count from the highest station, " + s.name(s.zero), 0, 0});
     if (!a.get("anakolsonu").empty()) { bool found = false; for (auto &kv : s.up) found |= s.name(kv.first) == a.get("anakolsonu"); if (!found) return c.fail("no station " + a.get("anakolsonu") + " in this component (anakolsonu)", NOT_FOUND); }
     s.zeroUp = s.up[s.zero];
-    for (auto &v : views) for (auto &l : v.sc.cuts) for (auto &q : {l.left, l.right, l.up, l.down}) {   // also with --no-walls
-        const Vec p = v.flat(q);
-        v.lo = Vec(std::min(v.lo.x, p.x), std::min(v.lo.y, p.y)); v.hi = Vec(std::max(v.hi.x, p.x), std::max(v.hi.y, p.y));
-    }
-    if (const int code = s.cuts.find(c, r, comp, views, s.zero, c.get("cuts", "auto"))) return code;
+    stretchViews(views);
+    if (plan && plan->cuts) { s.cuts = *plan->cuts; if (plan->number) s.cuts.quiet(); }   // the overview speaks for all sheets
+    else if (const int code = s.cuts.find(c, r, comp, views, s.zero, c.get("cuts", "auto"))) return code;
     s.cuts.shrink = scale > 0;
     const size_t wanted = s.cuts.all.size();
 
     static const double scales[] = {10, 20, 25, 50, 75, 100, 125, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000, 2500, 5000, 10000, 20000, 25000, 50000, 100000};
-    static const double sheets[][2] = {{420, 297}, {594, 420}, {841, 594}, {1189, 841}};
-    static const double plainSheets[][2] = {{210, 297}, {297, 210}, {297, 420}, {420, 297}, {420, 594}, {594, 420}, {594, 841}, {841, 594}, {841, 1189}, {1189, 841}};
-    auto sheet = [&](double w, double h) { s.pw = w; s.ph = h; s.u = s.bare ? 0.9 * std::min(1.8, sqrt(std::min(w, h) / 210)) : std::min(1.7, std::max(0.7, sqrt(h / 297) * (h < 297 ? sqrt(h / 297) : 1))); s.u *= style.text; };
+    const auto *sheets = framedPages + 1;
+    const auto *plainSheets = plainPages;
+    auto sheet = [&](double w, double h) { s.setPage(w, h); };
     auto largest = [&] { for (double n : scales) if (s.layout(n)) return n; return 0.0; };
     auto usual = [&] {   // the scale on the page one would take first
         s.scale = 0;
@@ -923,6 +1284,20 @@ int drawSheet(Command &c, const Result &r, int comp, std::vector<View> &views, c
     }
     s.layout(s.scale);
     s.k = 1000 / s.scale;
+    // The walls stay thinner than the passage: a quarter of the width that a quarter of it does not reach, within what prints. Where half of
+    // the passage is narrower on paper than a sign, the sheet is an overview without any.
+    for (auto &v : views) if (v.quarter < 0) measure(v);
+    const View &first = views[0];
+    s.wall = first.quarter > 0 ? std::min(s.usualWall(), std::max(0.18, 0.25 * first.quarter * s.k)) : s.usualWall();
+    s.overview = !(plan && plan->number) && (wanted_ == "on" || (wanted_ == "auto" && !first.part && first.middle > 0 && first.middle * s.k < SIGN * s.u));
+    int better = 500;                          // the scale at which half of the passage has room for a sign
+    for (int n : {500, 250, 200, 100}) { better = n; if (first.middle * 1000 / n >= SIGN * s.u) break; }
+    if (s.wall < s.usualWall() && !s.cuts.empty()) {
+        std::vector<double> narrow;
+        for (auto &q : s.cuts.all) narrow.push_back(std::min(q.l + q.r, q.up + q.down) * 1000 / s.cuts.scale);
+        std::sort(narrow.begin(), narrow.end());
+        s.cuts.wall = std::min(s.usualWall(), std::max(s.wall, 0.12 * narrow[narrow.size() / 4]));
+    }
 
     const double u = s.u, W = s.pw, H = s.ph, EDGE = s.edge, w = s.column(), x = style.left ? EDGE : W - EDGE - w, top = EDGE + TITLE * u;
     s.findFacts(r.components[comp - 1]);
@@ -930,6 +1305,7 @@ int drawSheet(Command &c, const Result &r, int comp, std::vector<View> &views, c
     const std::string il = a.get("il"), ilce = a.get("ilce");
     s.o.begin(W, H, title, !style.font.empty() ? style.font : s.bare ? "'Myriad Pro', 'Open Sans', Arial, Helvetica, sans-serif" : "Arial, Helvetica, sans-serif");
     if (!il.empty() || !ilce.empty()) title += "  (" + ilce + (il.empty() || ilce.empty() ? "" : " - ") + upper(il) + ")";
+    if (plan && !plan->title.empty()) title += "  " + plan->title;
     s.o.open("page", "Sayfa");
     s.o.rect(0, 0, W, H, " fill=\"#ffffff\"");
     if (!s.bare) s.o.rect(EDGE, EDGE, W - 2 * EDGE, H - 2 * EDGE, s.width(0.5));
@@ -947,11 +1323,12 @@ int drawSheet(Command &c, const Result &r, int comp, std::vector<View> &views, c
     for (auto &e : inCuts) s.used.insert(e == "boulder" ? "ground blocks" : e == "water" ? "ground lake" : e);
     if (s.cuts.count(true)) s.used.insert("cut drawn");
     if (s.cuts.count(false)) s.used.insert("cut estimate");
-    if (s.bare) { s.plainColumn(x, EDGE, w, H - 2 * EDGE); if (s.fault) return s.fault; }
+    if (s.bare) { s.plainColumn(x, EDGE, w, (s.low ? s.low : H - EDGE) - EDGE); if (s.fault) return s.fault; }
     else {
-    const double strip = H - EDGE - STRIP * u, block = strip - BLOCK * u;
+    const double strip = H - EDGE - STRIP * u, block = strip - BLOCK * u, key = s.keyRoom();
     s.northAndScale();
-    if (s.shows("legend")) s.legend(x, top, w, block - top);
+    if (key) s.keyMap(x, block - key, w, key);
+    if (s.shows("legend")) s.legend(x, top, w, block - key - top);
     if (s.shows("info")) {
     s.titleBlock(x, block, w, BLOCK * u);
     s.o.open("archive", "Arşiv no");
@@ -969,10 +1346,23 @@ int drawSheet(Command &c, const Result &r, int comp, std::vector<View> &views, c
     if (!style.ink.empty()) for (size_t i = 0; (i = svg.find("#1a1a1a", i)) != std::string::npos; i += 7) svg.replace(i, 7, style.ink);
 
     if (a.get("kuzey").empty() && !c.branch->inherited(1 << 6)) c.out.diags.push_back({"info", "", "North is marked as magnetic (mK), because the project does not derive declination from dates. If the surveys set DECL= themselves, write kuzey = cografi in --antet", 0, 0});
+    if (plan) { plan->scale = s.scale; plan->pw = W; plan->ph = H; if (plan->cuts) *plan->cuts = s.cuts; }
     auto add = [&](const char *key, const std::string &v) { c.out.summary.push_back({key, v}); };
     add("format", quoted(s.bare ? "plain" : "framed"));
-    add("scale", quoted("1:" + plain(s.scale)));
+    add("scale", quoted("1:" + ::plain(s.scale)));
     add("page_mm", quoted(mm(W) + "x" + mm(H)));
+    if (first.middle > 0) add("passage_width_on_paper_mm", num(first.middle * s.k, 1));
+    if (!s.dropped.empty()) {
+        std::string what;
+        for (auto &d : s.dropped) what += (what.empty() ? "" : ", ") + str(d.second) + " " + d.first;
+        add("overview", "true");
+        c.out.diags.push_back({"info", "", "This sheet is an overview without signs" + (wanted_ == "on" ? std::string() : ": at 1:" + ::plain(s.scale) + " half of the passage is narrower than " + num(first.middle * s.k, 1) + " mm on paper, and a sign needs " + num(SIGN * u, 1) + " mm") +
+            ". Left out: " + what + (plan && plan->detail ? ". They are on the detail sheets" : ". Show them on detail sheets, for example --detail 1:" + str((long)better) + ", or here with --overview off"), 0, 0});
+    }
+    if (s.homeless) c.out.diags.push_back({"info", "", str(s.homeless) + " signs found no room and were left out; a larger scale shows them", 0, 0});
+    if (s.dry) c.out.diags.push_back({"info", "", str(s.dry) + (s.dry == 1 ? " stream was" : " streams were") + " left out: the passage is too narrow on paper for the arrows", 0, 0});
+    if (first.part && first.middle > 0 && first.middle * s.k < SIGN * s.u && better < s.scale) c.out.diags.push_back({"info", "", "At 1:" + ::plain(s.scale) + " half of the passage on this sheet is narrower than a sign, so signs stand beside it; 1:" + str((long)better) + " has more room", 0, 0});
+    if (s.crowded) c.out.diags.push_back({"info", "", str(s.crowded) + " names of the sketch touch something else, for lack of room", 0, 0});
     s.cuts.report(c, r, s.scale);
     if ((c.has("cuts") || !s.cuts.oneRow) && s.cuts.all.size() < wanted) c.out.diags.push_back({"info", "", str((long)(wanted - s.cuts.all.size())) + " of the cross sections chosen by the program found no room and were left out", 0, 0});
     return OK;

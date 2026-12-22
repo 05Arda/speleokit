@@ -289,7 +289,7 @@ std::string boulderMarks(const Line &page, double u)
 }
 
 // Running water: short wavy arrows along the line, pointing where it goes.
-void drawStream(Svg &o, const Line &page, double u, const std::string &style)
+void drawStream(Svg &o, const Line &page, double u, const std::string &style, const std::function<bool(const Vec &)> &free_, std::vector<Vec> *drawn)
 {
     const Line q = flattened(page, false);
     std::vector<double> run{0};
@@ -304,9 +304,17 @@ void drawStream(Svg &o, const Line &page, double u, const std::string &style)
     if (q.size() < 2 || run.back() < 1e-6) return;
     const int count = std::max(1, (int)(run.back() / (9 * u)));
     const double each = run.back() / count, len = std::min(5.5 * u, each * 0.9);
+    if (free_ && len < 2.5 * u) return;
     std::string d;
     for (int i = 0; i < count; i++) {
         const double from = each * i + (each - len) / 2;
+        if (free_) {
+            bool ok = true;
+            Vec dir;
+            for (int k = 0; k <= 16 && ok; k++) { const Vec p = at(from + len * k / 16, dir); for (int s : {-1, 0, 1}) ok &= free_(p + Vec(-dir.y, dir.x) * (0.8 * s * u)); }
+            if (!ok) continue;
+            if (drawn) for (int k = 0; k <= 16; k++) { const Vec p = at(from + len * k / 16, dir); for (int s : {-1, 0, 1}) drawn->push_back(p + Vec(-dir.y, dir.x) * (0.6 * s * u)); }
+        }
         Vec dir, p;
         for (int k = 0; k <= 16; k++) {
             p = at(from + len * k / 16, dir);
@@ -317,7 +325,7 @@ void drawStream(Svg &o, const Line &page, double u, const std::string &style)
         const Vec tip = at(from + len, dir), side(-dir.y, dir.x);
         for (int s : {-1, 1}) { const Vec b = tip - dir * (1.2 * u) + side * (s * 0.75 * u); d += "M" + mm(b.x) + " " + mm(b.y) + "L" + mm(tip.x) + " " + mm(tip.y); }
     }
-    o.add("<path d=\"" + d + "\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"" + style + "/>");
+    if (!d.empty()) o.add("<path d=\"" + d + "\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"" + style + "/>");
 }
 
 // ---- sketch ----
@@ -367,7 +375,9 @@ static int readSketch(Command &c, const std::string &view, const Result &r, cons
     int code = OK;
     auto bad = [&](const std::string &m) { code = c.fail(path + " line " + str(n) + ": " + m, USAGE_ERROR); };
     // "x,y" in sketch coordinates (y down) or "STATION:dx,dy" in metres from a station (dy up)
-    auto point = [&](const std::string &w, Vec &v, bool &px) {
+    std::map<std::string, long> ids;
+    for (auto &kv : sc.at) ids[text(stationName(r, kv.first))] = kv.first;
+    auto point = [&](const std::string &w, Vec &v, bool &px, long *of = nullptr) {
         size_t colon = w.rfind(':');
         std::string num = colon == std::string::npos ? w : w.substr(colon + 1);
         int used = 0;
@@ -378,6 +388,7 @@ static int readSketch(Command &c, const std::string &view, const Result &r, cons
         auto it = station.find(w.substr(0, colon));
         if (it == station.end()) return false;
         if (current == "cut") return true;
+        if (of) *of = ids[it->first];
         v = it->second + Vec(v.x, v.y);
         return true;
     };
@@ -437,7 +448,7 @@ static int readSketch(Command &c, const std::string &view, const Result &r, cons
         it.line = n;
         if (view == "cut") it.at = at;
         std::vector<bool> px;
-        auto take = [&](const std::string &s) { Vec v; bool p; if (!point(s, v, p) || (p && view == "cut")) { bad(view == "cut" ? "\"" + s + "\" is not " + at + ":dx,dy, metres to the right and up from the station" : "\"" + s + "\" is not x,y or STATION:dx,dy with a known station"); return; } it.p.push_back(v); px.push_back(p); };
+        auto take = [&](const std::string &s) { Vec v; bool p; long of = 0; if (!point(s, v, p, &of) || (p && view == "cut")) { bad(view == "cut" ? "\"" + s + "\" is not " + at + ":dx,dy, metres to the right and up from the station" : "\"" + s + "\" is not x,y or STATION:dx,dy with a known station"); return; } it.p.push_back(v); it.of.push_back(of); if (of) it.from = flat(sc.at.at(of)); px.push_back(p); };
         bool isLine = false;
         for (const char *k : lineKinds) isLine |= kind == k;
         if (isLine) {
@@ -596,6 +607,135 @@ static int writeSheet(Command &c, const std::string &path, const std::string &sv
 int readPlanSketch(Command &c, const Result &r, const Scene &plan, Sketch &sk) { return readSketch(c, "plan", r, plan, false, sk); }
 int readCutSketch(Command &c, const Result &r, const Scene &sc, Sketch &sk) { return readSketch(c, "cut", r, sc, false, sk); }
 
+struct Sizes { std::string path; double scale, pw, ph, detail, dw, dh; };
+
+// --detail: an overview and the parts of the cave at a larger scale, each a file of its own. --around: only the part at these stations.
+static int writeDetails(Command &c, const Result &r, int comp, std::vector<View> &views, const Antet &antet, const Style &style, const Sizes &z)
+{
+    if (views.size() == 2 && views[0].section) std::swap(views[0], views[1]);
+    const Scene plan = views[0].sc;
+    auto name = [&](long id) { return text(stationName(r, id)); };
+    auto idOf = [&](const std::string &s) { for (auto &kv : plan.at) if (name(kv.first) == s) return kv.first; return 0L; };
+    long zero = highestStation(r, comp);
+    if (!antet.get("giris").empty() && !(zero = idOf(antet.get("giris")))) return c.fail("no station " + antet.get("giris") + " in this component (giris)", NOT_FOUND);
+    CrossCuts cuts;
+    int code = cuts.find(c, r, comp, views, zero, c.get("cuts", "auto"));
+    if (code) return code;
+    // One part: its views, and the cross sections that lie on it under the letters they have on the overview.
+    auto cutsOf = [&](const Stations &s) {
+        CrossCuts q = cuts;
+        q.all.clear();
+        for (auto &e : cuts.all) if (s.count(e.station)) { q.all.push_back(e); q.all.back().asked = true; }
+        q.oneRow &= q.all.size() > 1;
+        q.scale = q.height = 0;
+        return q;
+    };
+    auto viewsOf = [&](const std::vector<Stations> &parts, size_t n, double scale, bool quick) { std::vector<View> v; for (auto &f : views) v.push_back(partView(f, parts, n, scale, quick)); return v; };
+    auto quiet = [&](const std::function<int()> &f) {   // each sheet would say the same again
+        std::vector<Diag> kept;
+        kept.swap(c.out.diags);
+        const auto summary = c.out.summary;
+        const int code = f();
+        for (auto &d : c.out.diags) { bool twice = false; for (auto &k : kept) twice |= k.message == d.message; if (!twice) kept.push_back(d); }
+        kept.swap(c.out.diags);
+        c.out.summary = summary;
+        return code;
+    };
+    auto listed = [&](const Stations &s) { std::string t; for (long id : s) t += (t.empty() ? "" : " ") + name(id); return t; };
+
+    if (c.has("around")) {
+        const double scale = z.scale ? z.scale : 500;
+        std::vector<long> way;
+        std::string ends;
+        std::istringstream in(c.get("around"));
+        for (std::string s; std::getline(in, s, ',');) { way.push_back(idOf(s)); if (!way.back()) return c.fail("--around: no station " + s, NOT_FOUND); }
+        if (way.empty()) return c.fail("--around takes stations, for example 12,20", USAGE_ERROR);
+        const std::vector<Stations> parts{stretch(plan, way, 0.04 * scale)};
+        std::vector<View> v = viewsOf(parts, 0, scale, false);
+        CrossCuts q = cutsOf(parts[0]);
+        SheetPlan p;
+        p.title = "Detay: " + name(way[0]) + (way.size() > 1 ? " - " + name(way.back()) : "");
+        p.number = 1;
+        p.cuts = &q;
+        for (auto &l : plan.legs) p.key.push_back({v[0].flat(l.a), v[0].flat(l.b), parts[0].count(l.from) && parts[0].count(l.to) ? 1 : 0});
+        std::string svg;
+        if ((code = drawSheet(c, r, comp, v, antet, style, scale, z.pw, z.ph, svg, &p)) || (code = writeSheet(c, z.path, svg))) return code;
+        c.out.summary.insert(c.out.summary.begin(), {"file", quoted(z.path)});
+        c.out.summary.push_back({"stations", quoted(listed(parts[0]))});
+        return OK;
+    }
+
+    // The parts: as few as fit the paper. They are chosen by the survey and the LRUDs; the walls may need more, then again with a margin.
+    std::vector<Stations> parts;
+    std::string stuck;
+    struct Page { std::vector<View> v; double w, h; };
+    std::vector<Page> pages;
+    int most = 0;
+    bool shrink = false, fit = false;
+    double spare = 0;
+    for (int n = 0; n < 6 && !fit; n++) {
+        most = n % 3; shrink = n > 2;
+        parts = splitCave(r, plan, zero, [&](const Stations &s) {
+            std::vector<View> v = viewsOf({s}, 0, z.detail, true);
+            for (auto &e : v) { e.lo = e.lo - Vec(spare, spare); e.hi = e.hi + Vec(spare, spare); }
+            CrossCuts q = cutsOf(s);
+            double w = z.dw, h = z.dh;
+            return detailPaper(c, r, v, antet, style, q, z.detail, most, shrink, w, h);
+        }, stuck);
+        if (parts.empty() || (!z.dw && parts.size() > 12 && n < 5)) continue;
+        if (parts.size() > 99) break;
+        fit = true;
+        pages.clear();
+        for (size_t i = 0; i < parts.size() && fit; i++) {
+            Page e{viewsOf(parts, i, z.detail, false), z.dw, z.dh};
+            CrossCuts q = cutsOf(parts[i]);
+            fit = detailPaper(c, r, e.v, antet, style, q, z.detail, z.dw ? 3 : most, shrink, e.w, e.h);
+            pages.push_back(e);
+        }
+        if (!fit && spare < 0.02 * z.detail) { spare += 0.005 * z.detail; n--; } else if (!fit) spare = 0;
+    }
+    if (parts.empty()) return c.fail("the passage between " + stuck + " does not fit " + (z.dw ? "this paper" : "A1") + " at 1:" + plain(z.detail) + "; use a smaller scale" + (z.dw ? " or a larger --detail-page" : ""), USAGE_ERROR);
+    if (!fit && parts.size() <= 99) return c.fail("the parts do not fit " + std::string(z.dw ? "this paper" : "A1") + " at 1:" + plain(z.detail) + "; use a smaller scale" + (z.dw ? " or a larger --detail-page" : ""), USAGE_ERROR);
+    if (parts.size() > 99) return c.fail("that would be " + str((long)parts.size()) + " detail sheets; use a smaller scale or larger paper (--detail-page)", USAGE_ERROR);
+    const size_t dot = z.path.rfind('.');
+    auto file = [&](size_t n) { return z.path.substr(0, dot) + "-" + str((long)n) + z.path.substr(dot); };
+    struct stat st;
+    for (size_t n = 1; n <= parts.size(); n++) if (!stat(file(n).c_str(), &st) && !c.has("force")) return c.fail(file(n) + " exists; add --force to replace it", FAILURE);
+
+    SheetPlan p;
+    p.cuts = &cuts;
+    p.detail = z.detail;
+    for (size_t n = 0; n < parts.size(); n++) { const View q = partView(views[0], parts, n, z.detail, true); views[0].frames.push_back({q.lo, q.hi, (int)n + 1}); }
+    std::string svg;
+    if ((code = drawSheet(c, r, comp, views, antet, style, z.scale, z.pw, z.ph, svg, &p)) || (code = writeSheet(c, z.path, svg))) return code;
+    c.out.summary.insert(c.out.summary.begin(), {"file", quoted(z.path)});
+    Table t{"details", {"file", "#sheet", "scale", "page_mm", "#length_m", "cross_sections", "stations"}, {}};
+    for (size_t n = 0; n < parts.size(); n++) {
+        std::vector<View> &v = pages[n].v;
+        CrossCuts q = cutsOf(parts[n]);
+        SheetPlan d;
+        d.title = "Detay " + str((long)n + 1) + "/" + str((long)parts.size());
+        d.number = (int)n + 1;
+        d.cuts = &q;
+        double length = 0;
+        for (auto &l : plan.legs) {
+            int of = 0;
+            for (size_t i = 0; i < parts.size(); i++) if (parts[i].count(l.from) && (!of || i == n)) of = (int)i + 1;
+            d.key.push_back({v[0].flat(l.a), v[0].flat(l.b), of});
+            if (parts[n].count(l.from) && parts[n].count(l.to)) length += norm(l.b - l.a);
+        }
+        const double w = pages[n].w, h = pages[n].h;
+        if ((code = quiet([&] { return drawSheet(c, r, comp, v, antet, style, z.detail, w, h, svg, &d); })) || (code = writeSheet(c, file(n + 1), svg))) return code;
+        std::string on;
+        for (auto &e : q.all) on += (on.empty() ? "" : ", ") + (q.byStation ? e.name : e.name + "=" + name(e.station));
+        t.rows.push_back({file(n + 1), str((long)n + 1), "1:" + plain(z.detail), mm(w) + "x" + mm(h), num(length, 1), on, listed(parts[n])});
+    }
+    c.out.tables.push_back(t);
+    c.out.summary.push_back({"detail_sheets", str((long)parts.size())});
+    if (!stat(file(parts.size() + 1).c_str(), &st)) c.out.diags.push_back({"warning", "", file(parts.size() + 1) + " is from an earlier run with more sheets; delete it", 0, 0});
+    return OK;
+}
+
 int cmdMap(Command &c)
 {
     const std::string path = c.arg(1);
@@ -604,7 +744,7 @@ int cmdMap(Command &c)
     struct stat st;
     if (!stat(path.c_str(), &st) && !c.has("force")) return c.fail(path + " exists; add --force to replace it", FAILURE);
     if ((c.get("format") == "framed" || c.get("format") == "plain") && !c.has("encoding")) turkish = true;
-    if (const int code = mapFacts(c, {"format", "cuts", "sketch", "views", "section", "start", "scale", "page", "legend", "slope"})) return code;
+    if (const int code = mapFacts(c, {"format", "cuts", "cut-content", "sketch", "views", "section", "start", "scale", "page", "legend", "slope", "overview"})) return code;
     std::string format = c.get("format", "speleokit");
     Style style;
     if (format != "speleokit" && format != "framed" && format != "plain") {
@@ -615,7 +755,7 @@ int cmdMap(Command &c)
         c.out.summary.push_back({"template", quoted(style.file)});
     }
     const bool titled = format != "speleokit", bare = format == "plain";   // plain: the same content without frames
-    for (const char *o : {"antet", "legend", "slope", "survey-line"}) if (c.has(o) && !titled) return c.fail(std::string("--") + o + " needs --format framed or plain", USAGE_ERROR);
+    for (const char *o : {"antet", "legend", "slope", "survey-line", "overview", "detail", "detail-page", "around"}) if (c.has(o) && !titled) return c.fail(std::string("--") + o + " needs --format framed or plain", USAGE_ERROR);
     for (const char *o : {"grid", "place"}) if (c.has(o) && titled) return c.fail(std::string("--") + o + " does not apply to --format " + format + (!strcmp(o, "place") ? "; see --antet" : ""), USAGE_ERROR);
     const std::string lang = c.get("lang", titled ? "tr" : "en");
     if (titled && !c.has("encoding")) turkish = true;
@@ -623,23 +763,30 @@ int cmdMap(Command &c)
     if (lang != "en" && lang != "tr") return c.fail("--lang is en or tr", USAGE_ERROR);
     const bool tr = lang == "tr";
     auto word = [&](const char *en, const char *t) { return std::string(tr ? t : en); };
-    double scale = 0, pw = 0, ph = 0;
-    if (c.has("scale")) {
-        std::string s = c.get("scale");
+    double scale = 0, pw = 0, ph = 0, detail = 0, dw = 0, dh = 0;
+    auto readScale = [&](const char *name, double &to) {
+        if (!c.has(name)) return (int)OK;
+        std::string s = c.get(name);
         if (!s.compare(0, 2, "1:")) s.erase(0, 2);
-        scale = atof(s.c_str());
-        if (!(scale >= 1 && scale <= 1e6)) return c.fail("--scale is 1:N, for example 1:200", USAGE_ERROR);
-    }
-    bool portrait = false;
-    if (c.has("page")) {
-        std::string s = c.get("page");
+        to = atof(s.c_str());
+        return to >= 1 && to <= 1e6 ? (int)OK : c.fail(std::string("--") + name + " is 1:N, for example 1:200", USAGE_ERROR);
+    };
+    auto readPaper = [&](const std::string &name, double &pw, double &ph) {
+        if (!c.has(name.c_str())) return (int)OK;
+        const std::string wrong = "--" + name + " is A0 to A5, with -portrait if wanted, or WxH in mm";
+        bool portrait = false;
+        std::string s = c.get(name.c_str());
         size_t dash = s.find('-');
-        if (dash != std::string::npos) { std::string o = s.substr(dash + 1); if (o != "portrait" && o != "landscape") return c.fail("--page is A0 to A5, with -portrait if wanted, or WxH in mm", USAGE_ERROR); portrait = o == "portrait"; s.resize(dash); }
+        if (dash != std::string::npos) { std::string o = s.substr(dash + 1); if (o != "portrait" && o != "landscape") return c.fail(wrong, USAGE_ERROR); portrait = o == "portrait"; s.resize(dash); }
         for (auto &p : papers) if (!strcasecmp(p.name, s.c_str())) { pw = p.w; ph = p.h; }
-        if (!pw && sscanf(s.c_str(), "%lfx%lf", &pw, &ph) != 2) return c.fail("--page is A0 to A5, with -portrait if wanted, or WxH in mm", USAGE_ERROR);
+        if (!pw && sscanf(s.c_str(), "%lfx%lf", &pw, &ph) != 2) return c.fail(wrong, USAGE_ERROR);
         if (portrait) std::swap(pw, ph);
         if (!(pw >= 100 && ph >= 100 && pw <= 5000 && ph <= 5000)) return c.fail("the page must be between 100 and 5000 mm on each side", USAGE_ERROR);
-    }
+        return (int)OK;
+    };
+    for (int e : {readScale("scale", scale), readScale("detail", detail), readPaper("page", pw, ph), readPaper("detail-page", dw, dh)}) if (e) return e;
+    if (c.has("detail-page") && !detail) return c.fail("--detail-page goes with --detail", USAGE_ERROR);
+    if (c.has("around") && detail) return c.fail("--around makes one sheet; it does not go with --detail (see --scale)", USAGE_ERROR);
 
     Antet antet;
     std::set<std::string> fromSettings;
@@ -652,8 +799,10 @@ int cmdMap(Command &c)
             if (s->name == o.second && (!c.has(o.first) || fromSettings.count(o.first))) { c.opts[o.first] = s->value; fromSettings.insert(o.first); shown[o.first] = s; }
     }
     for (auto &s : shown) usedSetting(c, *s.second);
-    if (titled && !bare && pw && pw < ph) return c.fail("the framed format is landscape: A4 to A0", USAGE_ERROR);
-    if (titled && pw && (std::max(pw, ph) < 290 || std::min(pw, ph) < 200)) return c.fail("this format needs at least A4", USAGE_ERROR);
+    for (auto &p : {Vec(pw, ph), Vec(dw, dh)}) {
+        if (titled && !bare && p.x && p.x < p.y) return c.fail("the framed format is landscape: A4 to A0", USAGE_ERROR);
+        if (titled && p.x && (std::max(p.x, p.y) < 290 || std::min(p.x, p.y) < 200)) return c.fail("this format needs at least A4", USAGE_ERROR);
+    }
     CompileOptions co;
     Result r;
     if ((code = c.compile(co, r))) return code;
@@ -741,12 +890,14 @@ int cmdMap(Command &c)
         if (c.has("sketch")) {
             if ((code = readSketch(c, v.id, r, v.sc, v.section, v.sk))) return code;
             for (auto &i : v.sk.items) { for (auto &p : i.p) grow(p); sketchWalls |= i.kind == "wall"; }
+            if (titled) for (auto &i : v.sk.items) if (i.kind == "stream") followSurvey(v.sc, v.section, i);
             if (v.sk.rms >= 0) c.out.summary.push_back({v.id == "plan" ? "plan_sketch_misfit_m" : "section_sketch_misfit_m", num(v.sk.rms, 2)});
         }
         hiddenButSketched(c, r, v.sc, v.section, v.sk.items, hidden);
         addNoteSigns(c, v, noted, r, v.section ? azimuth : 90);
     }
 
+    if (titled && (detail || c.has("around"))) return writeDetails(c, r, comp, views, antet, style, {path, scale, pw, ph, detail, dw, dh});
     if (titled) {
         std::string svg;
         if ((code = drawSheet(c, r, comp, views, antet, style, scale, pw, ph, svg))) return code;

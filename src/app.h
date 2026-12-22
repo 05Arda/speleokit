@@ -109,6 +109,7 @@ struct Result {
     std::vector<Note> notes;
     std::vector<Flag> flags;
     std::vector<Lrud> lruds;
+    std::vector<long> hanging;                     // stations measured from the rope (facts, see settings.h): no ground under them
     std::unordered_map<long, std::string> names;   // station id -> [PREFIX:]NAME
 };
 

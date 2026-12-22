@@ -30,3 +30,4 @@ base = plain                  # plain or framed (required)
 # cuts = all
 # legend = full
 # slope = none
+# overview = off             # signs even where the passage is narrow on paper; on: never any

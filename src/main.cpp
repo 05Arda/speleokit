@@ -266,6 +266,7 @@ int Command::compile(CompileOptions &o, Result &r)
     }
     r = compileBranch(prj, *branch, o);
     out.diags.insert(out.diags.begin(), r.diags.begin(), r.diags.end());
+    if (r.ok) for (const char *n : {"map", "model", "kml", "cuts"}) if (name == n) return hangingStations(*this, r);
     return r.ok ? OK : SURVEY_ERRORS;
 }
 
